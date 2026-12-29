@@ -24,9 +24,14 @@ class MediaFileStore(private val context: Context) : FileStore {
     private val dir = File(context.filesDir, "incoming").apply { mkdirs() }
     private val lock = Any()
 
+    init {
+        // Up to 1.1.1 the parts were written wrongly; nothing can go on from them.
+        try { dir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() } } catch (_: Exception) {}
+    }
+
     private fun partFile(key: String): File {
         val safe = key.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80).ifEmpty { "file" }
-        return File(dir, "$safe.part")
+        return File(dir, "$safe.part2")
     }
 
     override fun begin(key: String, name: String, size: Long): IncomingFile {
@@ -69,8 +74,8 @@ class MediaFileStore(private val context: Context) : FileStore {
         override fun write(data: ByteArray, at: Int, length: Int) {
             val r = raf ?: throw IOException("文件已关闭")
             synchronized(this) {
-                r.seek(at.toLong())
-                r.write(data, 0, length)
+                // [at] counts in the buffer. The file grows at its end, where opening or readExisting has left it.
+                r.write(data, at, length)
             }
         }
 

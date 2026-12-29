@@ -25,7 +25,6 @@ public sealed partial class SettingsPage : UserControl, IPage
     private readonly TextBlock _updateState = Ui.Text("", "Text13Soft", TextWrapping.Wrap);
     private readonly Button _updateAction;
     private UpdateInfo? _updateInfo;
-    private string? _feedShown;
     private bool _updateBusy;
 
     private LumioSettings S => _hub.Settings;
@@ -49,7 +48,8 @@ public sealed partial class SettingsPage : UserControl, IPage
             Toggle("共享剪贴板", "两边复制的文字和图片互相可用", () => S.AllowClipboard, v => S.AllowClipboard = v),
             Toggle("接收文件", "只接收已配对设备发来的文件", () => S.AllowFiles, v => S.AllowFiles = v),
             Toggle("允许锁定、重启和关机", null, () => S.AllowPower, v => S.AllowPower = v),
-            Toggle("传送声音", "把这台电脑正在播放的声音一起送过去", () => S.ShareAudio, v => S.ShareAudio = v));
+            Toggle("传送声音", "把这台电脑正在播放的声音一起送过去", () => S.ShareAudio, v => S.ShareAudio = v),
+            Toggle("一直显示连接提示", "关掉后，有人连接时右下角的提示几秒后自动收起", () => _hub.Store.Value.KeepBadge, v => { _hub.Store.Value.KeepBadge = v; _hub.Store.Touch(); }));
 
         Group("看别的设备时",
             Pick("分辨率", "原始画质最清楚，网络弱时可以降低", Quality.Resolutions, () => S.Resolution, v => S.Resolution = v),
@@ -74,8 +74,7 @@ public sealed partial class SettingsPage : UserControl, IPage
 
         _updateAction = Ui.Button("PlainButton", "检查更新", UpdateAction, "检查更新");
         Group("更新",
-            Row("更新地址", "留空时不检查更新；也可以填本机 JSON 文件的路径", UpdateFeedBox()),
-            Row("更新", _updateState, _updateAction));
+            Row("流光", _updateState, _updateAction));
 
         _driverInstall = Ui.Button("PlainButton", "安装", InstallDriver, "安装虚拟显示器驱动");
         Group("扩展屏", Row("虚拟显示器驱动", _driverState, _driverInstall));
@@ -212,104 +211,66 @@ public sealed partial class SettingsPage : UserControl, IPage
         return Row(label, note, box);
     }
 
-    private TextBox UpdateFeedBox()
-    {
-        var box = new TextBox { Width = 240, MaxLength = 500, PlaceholderText = "https://", VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(box, "更新地址");
-        void Save()
-        {
-            string feed = box.Text.Trim();
-            if (feed == _hub.Store.Value.UpdateFeed) return;
-            _hub.Store.Value.UpdateFeed = feed;
-            _hub.Store.Touch();
-            RefreshUpdate();
-        }
-        box.LostFocus += (_, _) => Save();
-        box.KeyDown += (_, e) =>
-        {
-            if (e.Key == Windows.System.VirtualKey.Enter) { Save(); e.Handled = true; }
-            if (e.Key == Windows.System.VirtualKey.Escape) { box.Text = _hub.Store.Value.UpdateFeed; e.Handled = true; }
-        };
-        _read.Add(() => { if (box.FocusState == FocusState.Unfocused) box.Text = _hub.Store.Value.UpdateFeed; });
-        return box;
-    }
-
     private void RefreshUpdate()
     {
-        if (_updateBusy) return;
-        string feed = _hub.Store.Value.UpdateFeed;
-        if (feed != _feedShown)
-        {
-            _feedShown = feed;
-            _updateInfo = null;
-            _updateState.Text = string.IsNullOrWhiteSpace(feed) ? "还没有设置更新地址" : "还没有检查过这个更新源";
-            _updateAction.Content = "检查更新";
-            _updateAction.IsEnabled = true;
-        }
+        if (_updateBusy || _updateInfo != null || _updateState.Text != "") return;
+        _updateState.Text = $"现在是 {Diagnostics.Version}。点一下才会联网检查 GitHub 上的新版本";
     }
 
     private async void UpdateAction()
     {
         if (_updateBusy) return;
         if (_updateInfo is { } pending) { await InstallUpdate(pending); return; }
-        string feed = _hub.Store.Value.UpdateFeed.Trim();
-        if (feed == "") { RefreshUpdate(); return; }
-        _updateBusy = true;
-        _updateAction.IsEnabled = false;
-        _updateState.Text = "正在检查更新…";
+        // Another source, a JSON file, is for tests. An address that was typed into an older version is no longer used.
+        string feed = Program.Options.Detached ? _hub.Store.Value.UpdateFeed.Trim() : "";
+        Busy(true, "正在检查 GitHub 上的最新版本");
         try
         {
-            var found = await Updater.FetchAsync(feed);
-            if (found == null || !Updater.IsNewer(found.Version, Diagnostics.Version))
-            {
-                _updateInfo = null;
-                _updateAction.Content = "检查更新";
-                _updateState.Text = $"已经是最新版本（{Diagnostics.Version}）";
-            }
+            var found = feed == "" ? await Updater.LatestAsync() : await Updater.FetchAsync(feed);
+            if (found == null) Done("最新版本里没有适合这台电脑的安装包");
+            else if (!Updater.IsNewer(found.Version, Diagnostics.Version)) Done($"已经是最新版本 {Diagnostics.Version}");
             else
             {
                 _updateInfo = found;
-                _updateAction.Content = "下载并安装";
-                _updateState.Text = $"可以更新到 {found.Version}，SHA-256 {found.Sha256}";
+                Busy(false, $"有新版本 {found.Version}" + (found.Size > 0 ? $"，要下载 {found.Size / 1e6:0} MB" : "") + "。更新时流光会关闭再打开，正在进行的连接会断开", "下载并更新");
             }
         }
         catch (Exception e)
         {
             Log.Error("update check", e);
-            _updateInfo = null;
-            _updateAction.Content = "检查更新";
-            _updateState.Text = "检查更新失败：" + e.Message;
+            Done(e is HttpRequestException or TaskCanceledException ? "连不上 GitHub，请检查网络后再试" : "检查更新失败：" + e.Message);
         }
-        finally { _updateBusy = false; _updateAction.IsEnabled = true; }
     }
+
+    private void Busy(bool on, string text, string action = "检查更新")
+    {
+        _updateBusy = on;
+        _updateState.Text = text;
+        _updateAction.Content = action;
+        AutomationProperties.SetName(_updateAction, action);
+        _updateAction.IsEnabled = !on;
+    }
+
+    private void Done(string text) { _updateInfo = null; Busy(false, text); }
 
     private async Task InstallUpdate(UpdateInfo info)
     {
-        _updateBusy = true;
-        _updateAction.IsEnabled = false;
-        _updateState.Text = $"正在下载 {info.Version} 并校验 SHA-256…";
+        if (Updater.Space(info) is { } full) { Done(full); return; }
+        Busy(true, $"正在下载 {info.Version}", "下载并更新");
         try
         {
-            var (path, error) = await Task.Run(() => Updater.DownloadAsync(info, Updater.DownloadFolder));
-            if (path == null)
-            {
-                _updateState.Text = error ?? "下载失败。";
-                _updateInfo = null;
-                _updateAction.Content = "检查更新";
-                return;
-            }
-            _updateState.Text = $"已通过校验，正在静默安装 {info.Version}";
-            Updater.Install(path);
-            _updateInfo = null;
-            _updateAction.Content = "检查更新";
+            var progress = new Progress<double>(v => { if (_updateBusy) _updateState.Text = $"正在下载 {info.Version}，{v * 100:0}%"; });
+            var (path, error) = await Task.Run(() => Updater.DownloadAsync(info, Updater.DownloadFolder, progress));
+            if (path == null) { Done(error ?? "下载失败"); return; }
+            Busy(true, $"正在更新到 {info.Version}，流光会自动重新打开", "下载并更新");
+            await Task.Run(() => Updater.Install(path));
+            if (Updater.Exit == null) Done($"正在更新到 {info.Version}");
         }
         catch (Exception e)
         {
             Log.Error("update install", e);
-            _updateState.Text = "更新没有完成：" + e.Message;
-            _updateAction.Content = "检查更新";
+            Done(e is HttpRequestException or OperationCanceledException ? "下载中断了，请稍后再试" : "更新没有完成：" + e.Message);
         }
-        finally { _updateBusy = false; _updateAction.IsEnabled = true; }
     }
 
     private void ChangeFolder() => _hub.Do("不能更改位置", async () =>

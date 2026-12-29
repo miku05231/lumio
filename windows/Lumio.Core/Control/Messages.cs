@@ -166,6 +166,8 @@ sealed class CursorMsg : Msg
 
 sealed class RumbleMsg : Msg { public override string T => "rumble"; public int Pad { get; set; } public int Low { get; set; } public int High { get; set; } }
 /// <summary>Host to every viewer whenever the number of viewers changes: who may steer, and how many are there.</summary>
+/// <summary>The other side has to agree first; Started or Failed follows.</summary>
+sealed class WaitingMsg : Msg { public override string T => "waiting"; public string? Message { get; set; } }
 sealed class ViewersMsg : Msg { public override string T => "viewers"; public int Count { get; set; } public bool Controlling { get; set; } }
 
 sealed class OfferMsg : Msg
@@ -193,7 +195,7 @@ sealed class OkMsg : Msg { public override string T => "ok"; public uint Transfe
 [JsonSerializable(typeof(EndedMsg))] [JsonSerializable(typeof(DisplaysMsg))] [JsonSerializable(typeof(CursorMsg))]
 [JsonSerializable(typeof(RumbleMsg))] [JsonSerializable(typeof(OfferMsg))] [JsonSerializable(typeof(AcceptMsg))]
 [JsonSerializable(typeof(RefuseMsg))] [JsonSerializable(typeof(DoneMsg))] [JsonSerializable(typeof(OkMsg))]
-[JsonSerializable(typeof(ViewersMsg))] [JsonSerializable(typeof(WireCaps))]
+[JsonSerializable(typeof(ViewersMsg))] [JsonSerializable(typeof(WaitingMsg))] [JsonSerializable(typeof(WireCaps))]
 [JsonSerializable(typeof(Announcement))]
 sealed partial class WireJson : JsonSerializerContext;
 
@@ -227,7 +229,7 @@ static class Wire
             "failed" => typeof(FailedMsg), "ended" => typeof(EndedMsg), "displays" => typeof(DisplaysMsg), "cursor" => typeof(CursorMsg),
             "rumble" => typeof(RumbleMsg), "offer" => typeof(OfferMsg), "accept" => typeof(AcceptMsg), "refuse" => typeof(RefuseMsg),
             "done" => typeof(DoneMsg), "ok" => typeof(OkMsg),
-            "viewers" => typeof(ViewersMsg),
+            "viewers" => typeof(ViewersMsg), "waiting" => typeof(WaitingMsg),
             _ => null,
         };
         if (target == null) return null;

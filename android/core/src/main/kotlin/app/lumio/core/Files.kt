@@ -32,6 +32,7 @@ interface IncomingFile {
     /** Bytes kept from an earlier attempt. */
     val existing: Long
     fun readExisting(sink: (ByteArray, Int) -> Unit)
+    /** Appends [length] bytes of [data], beginning with index [at] of that array. */
     fun write(data: ByteArray, at: Int, length: Int)
     /** Makes the finished file visible and returns where it is. */
     fun commit(): String
@@ -212,7 +213,9 @@ internal class FileReceiver(
     private companion object { const val TAG = "FileReceiver" }
 }
 
-class TransferException(message: String) : Exception(message)
+open class TransferException(message: String) : Exception(message)
+
+private class Mismatch(message: String) : TransferException(message)
 
 /** Sends files over an opened and trusted `purpose: "file"` connection. Blocks its thread. */
 internal class FileSender(private val connection: ControlConnection, private val peer: String, private val progress: (FileProgress) -> Unit) {
@@ -228,7 +231,9 @@ internal class FileSender(private val connection: ControlConnection, private val
         val frame = ByteArray(ControlConnection.BINARY_ROOM + ControlConnection.BINARY_CHUNK)
         files.forEachIndexed { index, file ->
             val id = sha256("${file.name}|${file.size}|$index".toByteArray()).u32(0).toLong() and 0x7FFFFFFF
-            sendOne(file, keys[index], id, index, files.size, frame)
+            // Something was wrong with what the other side had kept from before: once more from the start.
+            try { sendOne(file, keys[index], id, index, files.size, frame) }
+            catch (_: Mismatch) { sendOne(file, keys[index], id, index, files.size, frame) }
         }
     }
 
@@ -250,7 +255,7 @@ internal class FileSender(private val connection: ControlConnection, private val
                 digest.update(frame, ControlConnection.BINARY_ROOM, n)
                 if (done >= offset) {
                     connection.sendBinary(id, done, frame, n)
-                    inbox.peek()?.let { if (it.str("t") == "refuse") await(id, 0, "ok") }
+                    inbox.peek()?.let { if (it.str("t") == "refuse" || it.str("t") == "failed") await(id, 0, "ok") }
                 }
                 done += n
                 val now = System.nanoTime() / 1_000_000
@@ -268,6 +273,9 @@ internal class FileSender(private val connection: ControlConnection, private val
             val m = inbox.poll((end - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS) ?: throw TransferException("对方没有回应")
             when {
                 m === CLOSED -> throw TransferException(if (cancelled) "已取消" else "连接断开，再次发送会从中断处继续")
+                // This one never says which file it is about; there is only one at a time.
+                m.str("t") == "failed" -> (m.str("message")?.take(80) ?: "对方无法保存文件").let { throw if (m.str("code") == "hash") Mismatch(it) else TransferException(it) }
+                m.str("t") == "refuse" && (m.long("transferId") ?: 0L) == 0L -> throw TransferException(m.str("reason")?.take(80) ?: "对方拒绝接收")
                 m.long("transferId") != id -> continue
                 m.str("t") == type -> return m
                 m.str("t") == "refuse" -> throw TransferException(m.str("reason")?.take(80) ?: "对方拒绝接收")

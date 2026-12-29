@@ -9,6 +9,7 @@ internal sealed class SessionHotkeys : IDisposable
     private readonly SessionView _view;
     private readonly nint _hwnd;
     private readonly Dictionary<int, string> _ids = [];
+    private readonly List<string> _held = [];
     private bool _subscribed;
 
     public SessionHotkeys(SessionView view)
@@ -31,6 +32,8 @@ internal sealed class SessionHotkeys : IDisposable
             if (Native.RegisterHotKey(_hwnd, mine, p.Mods | Shortcuts.NoRepeat, p.Vk))
             {
                 _ids[mine] = action;
+                _held.Add(p.Text);
+                Shortcuts.Own.Add(p.Text);
             }
             else
             {
@@ -43,6 +46,8 @@ internal sealed class SessionHotkeys : IDisposable
     {
         foreach (int id in _ids.Keys) Native.UnregisterHotKey(_hwnd, id);
         _ids.Clear();
+        foreach (var text in _held) Shortcuts.Own.Remove(text);
+        _held.Clear();
     }
 
     private void OnHotkey(int id)

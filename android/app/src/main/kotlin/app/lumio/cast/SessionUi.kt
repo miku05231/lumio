@@ -44,11 +44,19 @@ interface SessionUi {
     var notice: String?
     val cursorVisible: Boolean
     val cursorBitmap: ImageBitmap?
+    /** The point of the picture that lies on the pointer position. */
+    val cursorHotX: Int
+    val cursorHotY: Int
+    /** The other side shows no pointer, as in a game. */
+    val pointerHidden: Boolean
     val pointerU: Float
     val pointerV: Float
     val showStats: Boolean
     val smooth: Boolean
     val audioOn: Boolean
+    /** The limits of this session; the ones for later sessions are in the settings. */
+    val bitrateNow: Int
+    val fpsNow: Int
     fun engineMs(): Long
     fun changeTouchMode(mode: TouchMode)
     fun changeZoomOnly(on: Boolean)

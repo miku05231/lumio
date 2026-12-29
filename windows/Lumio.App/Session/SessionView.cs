@@ -111,6 +111,13 @@ public sealed partial class SessionView : UserControl
 
         _stage.SizeChanged += (_, e) => { _stats.Fit(e.NewSize.Width); FitLater(); };
         _surface.PointerAt += _dock.PointerAt;
+        _surface.Pressing = _dock.PressOutside;
+        // The picture asks by itself; this is for the title strip and what lies over the picture.
+        AddHandler(PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            for (var x = e.OriginalSource as DependencyObject; x != null; x = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(x)) if (x == _dock || x == _surface) return;
+            _dock.PressOutside();
+        }), true);
         _surface.GotFocus += (_, _) => UpdateCapture();
         _surface.LostFocus += (_, _) => UpdateCapture();
         _hintTimer.Tick += OnHintTick;
@@ -493,6 +500,7 @@ public sealed partial class SessionView : UserControl
 
     internal void Redraw() => Refresh();
     public void RequestClose() => CloseRequested?.Invoke();
+    internal bool StripShown => _strip.Visibility == Visibility.Visible;
     public void RequestPopOut() => PopOutRequested?.Invoke();
 
     /// <summary>Short message at the bottom of the picture, optionally with something to click.</summary>

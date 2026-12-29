@@ -82,6 +82,11 @@ public static class Shortcuts
                 error = $"“{label}”的快捷键格式不对，请写成 Ctrl+Alt+一个按键。";
                 return false;
             }
+            if (p.Text == Reserved)
+            {
+                error = $"{Reserved} 固定用来关闭隐私屏，请给“{label}”换一个。";
+                return false;
+            }
             if (seen.TryGetValue(p.Text, out var other))
             {
                 error = $"快捷键 {p.Text} 同时分给了“{other}”和“{label}”，请换一个。";
@@ -93,10 +98,17 @@ public static class Shortcuts
         return true;
     }
 
+    /// <summary>Always lifts the privacy screen of this computer.</summary>
+    public const string Reserved = "Ctrl+Alt+P";
+
+    /// <summary>What the session windows of Lumio itself hold at the moment.</summary>
+    internal static readonly List<string> Own = [];
+
     /// <summary>Asks Windows whether another program already owns this combo, then lets it go at once.</summary>
     public static bool IsFree(string text)
     {
         if (Parse(text) is not { } p) return false;
+        if (Own.Contains(p.Text)) return true;
         const int probe = 0x7F7E;
         if (!Native.RegisterHotKey(0, probe, p.Mods | NoRepeat, p.Vk)) return false;
         Native.UnregisterHotKey(0, probe);

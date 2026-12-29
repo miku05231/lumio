@@ -245,7 +245,7 @@ public sealed class DemoSession : IViewerSession, ISessionExtras
     public IVideoPresenter Presenter => _picture;
     public IAudioSink Audio => _sink;
     public IReadOnlyList<DisplayInfo> Displays { get; }
-    public RemoteCaps Caps { get; }
+    public RemoteCaps Caps { get; internal set; }
     public VideoFormat? Format { get; private set; }
 
     public bool IsWatching => _watch;

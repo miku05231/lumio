@@ -241,12 +241,20 @@ class LumioAccessibilityService : AccessibilityService(), InputTarget {
         var node = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (node == null) node = root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
         if (node == null) { Log.w(TAG, "text: no focused field"); return }
-        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        node.refresh()
+        // The action sets the whole content, so what is there already goes with it. A password cannot be read and is typed anew.
+        val old = if (node.isPassword || node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        val (all, end) = TextInsert.at(old, node.textSelectionStart, node.textSelectionEnd, text)
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, all) }
         if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
             // Compose and some WebView fields want focus before accepting SetText.
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        })
     }
 
     fun clipboardText(text: String) {

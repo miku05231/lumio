@@ -494,10 +494,10 @@ public sealed partial class DeviceCard : UserControl
         bool session = _hub.SessionOf(d.Id) != null;
         _name.Text = d.Name;
         ToolTipService.SetToolTip(_name, $"{d.Name}\n{d.Id}\n{d.Address}\n{d.Os}");
-        _status.Text = session ? "正在使用" : _waking ? "正在唤醒" : !d.Online ? (d.Mac != null ? "可唤醒  " : "离线  ") + Units.Ago(d.LastSeen) : !d.AcceptsSessions ? "在线，没有允许连接" : d.Trusted ? "在线" : "在线，第一次连接要配对";
+        _status.Text = session ? "正在使用" : _waking ? "正在唤醒" : !d.Online ? (d.Mac != null ? "可唤醒  " : "离线  ") + Units.Ago(d.LastSeen) : !d.AcceptsSessions ? Asks ? "在线，连接时要对方同意" : "在线，没有允许连接" : d.Trusted ? "在线" : "在线，第一次连接要配对";
         _dot.Visibility = session ? Visibility.Collapsed : Visibility.Visible;
         _live.Visibility = session ? Visibility.Visible : Visibility.Collapsed;
-        _dot.Style = Look.Style(d.Online && d.AcceptsSessions ? "TealDot" : "FaintDot");
+        _dot.Style = Look.Style(d.Online && (d.AcceptsSessions || Asks) ? "TealDot" : "FaintDot");
         Screen.Lit = d.Online;
         AutomationProperties.SetName(_open, $"{d.Name}，{Ui.KindName(d.Kind)}，{_status.Text}。{(d.Online ? "连接" : "唤醒")}");
         BuildActions();
@@ -519,7 +519,7 @@ public sealed partial class DeviceCard : UserControl
         {
             _actions.Children.Add(Small("PrimaryButton", "连接", () => Open(StreamMode.Mirror)));
             if (Device.Kind is DeviceKind.Pc or DeviceKind.Laptop) _actions.Children.Add(Small("PlainButton", "扩展屏", () => Open(StreamMode.Extend)));
-            _actions.Children.Add(Icon("\uE8E5", "发送文件给 " + Device.Name, PickFiles));
+            if (Device.Trusted) _actions.Children.Add(Icon("\uE8E5", "发送文件给 " + Device.Name, PickFiles));
         }
         else if (Device.Mac != null) _actions.Children.Add(Small("PlainButton", "唤醒", Wake));
         Button more = null!;
@@ -578,9 +578,12 @@ public sealed partial class DeviceCard : UserControl
         return m;
     }
 
+    /// <summary>A phone that shows nothing yet asks its owner when somebody connects.</summary>
+    private bool Asks => Device.Kind is DeviceKind.Phone or DeviceKind.Tablet;
+
     public void Open(StreamMode mode)
     {
-        if (!Device.AcceptsSessions && Device.Online) { _hub.Say($"{Device.Name}没有允许连接，请在它上面打开开关", NoticeKind.Warning); return; }
+        if (!Device.AcceptsSessions && Device.Online && !Asks) { _hub.Say($"{Device.Name}没有允许连接，请在它上面打开开关", NoticeKind.Warning); return; }
         _window.Connect(Device.Id, mode, Screen);
     }
 

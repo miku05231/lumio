@@ -149,6 +149,17 @@ public sealed partial class SessionDock : UserControl
     }
 
     public void HideAtOnce() { ClosePanel(); Hide(); }
+
+    /// <summary>A press outside puts the dock away, like any menu. True when a panel was open: then the press was meant for that and for nothing else.</summary>
+    public bool PressOutside()
+    {
+        bool open = OpenPanel != null;
+        _hide.Stop();
+        HideAtOnce();
+        return open;
+    }
+
+    internal bool Shown => _shown;
     private void Rest() { _hide.Stop(); _hide.Start(); }
 
     /// <summary>Shown once when a session starts, so that people know where the dock lives.</summary>
@@ -419,10 +430,17 @@ public sealed partial class SessionDock : UserControl
             Put(("返回", null, () => C.Session?.SystemAction(1)), ("主页", null, () => C.Session?.SystemAction(2)), ("最近任务", null, () => C.Session?.SystemAction(3)),
                 ("通知", null, () => C.Session?.SystemAction(4)), ("锁定屏幕", null, () => C.Session?.SystemAction(5)));
         else
-            Put(("任务管理器", null, () => C.Session?.Power("taskManager")), ("开始菜单", "Win", () => C.Chord(0x5B)),
-                ("切换窗口", "Alt+Tab", () => C.Chord(0xA4, 0x09)), ("显示桌面", "Win+D", () => C.Chord(0x5B, 0x44)),
-                ("关闭窗口", "Alt+F4", () => C.Chord(0xA4, 0x73)), ("锁定", "Win+L", () => C.Session?.Power("lock")),
-                ("复制", "Ctrl+C", () => C.Chord(0xA2, 0x43)), ("粘贴", "Ctrl+V", () => C.Chord(0xA2, 0x56)));
+        {
+            // Two of them are power actions, which the other side may not allow.
+            bool power = C.Session?.Caps.Power == true;
+            var keys = new List<(string, string?, Action)>();
+            if (power) keys.Add(("任务管理器", null, () => C.Session?.Power("taskManager")));
+            keys.AddRange([("开始菜单", "Win", () => C.Chord(0x5B)), ("切换窗口", "Alt+Tab", () => C.Chord(0xA4, 0x09)),
+                ("显示桌面", "Win+D", () => C.Chord(0x5B, 0x44)), ("关闭窗口", "Alt+F4", () => C.Chord(0xA4, 0x73))]);
+            if (power) keys.Add(("锁定", "Win+L", () => C.Session?.Power("lock")));
+            keys.AddRange([("复制", "Ctrl+C", () => C.Chord(0xA2, 0x43)), ("粘贴", "Ctrl+V", () => C.Chord(0xA2, 0x56))]);
+            Put(keys.ToArray());
+        }
         var box = new TextBox { PlaceholderText = "用自己的输入法写字，按回车发送" };
         AutomationProperties.SetName(box, "发送文字到对方");
         box.KeyDown += (_, e) =>
@@ -433,7 +451,7 @@ public sealed partial class SessionDock : UserControl
             box.Text = "";
         };
         var p = Ui.Column(12, Head(C.IsPhone ? "手机按键" : "快捷键"), g);
-        if (!C.IsPhone) p.Children.Add(Ui.Text("Windows 不允许远程发送 Ctrl+Alt+Del，任务管理器可以代替它。", "Text12Soft", TextWrapping.Wrap));
+        if (!C.IsPhone && C.Session?.Caps.Power == true) p.Children.Add(Ui.Text("Windows 不允许远程发送 Ctrl+Alt+Del，任务管理器可以代替它。", "Text12Soft", TextWrapping.Wrap));
         p.Children.Add(box);
         return p;
     }

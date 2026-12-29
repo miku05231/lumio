@@ -80,7 +80,13 @@ public sealed partial class MainWindow : Window
         _mark = new SlideMark(RailMark, true, 1.5f, "Teal");
         Rail.SizeChanged += (_, _) => PlaceMark(false);
 
-        hub.Noticed += n => { if (_session == null) _notice.Show(n); else _session.Say(n.Text, n.Action, n.Run); };
+        hub.Noticed += n =>
+        {
+            // The word appears where the person is, which may be a session in a window of its own.
+            if (SessionWindow.Nearest(OnScreen) is { } own) own.Say(n.Text, n.Action, n.Run);
+            else if (_session == null) _notice.Show(n);
+            else _session.Say(n.Text, n.Action, n.Run);
+        };
         hub.SessionsChanged += ShowLive;
         hub.HostChanged += ShowLive;
         hub.SettingsChanged += ApplyTheme;
@@ -294,6 +300,8 @@ public sealed partial class MainWindow : Window
         PaintCaption();
         ShowLive();
         _rail[_page].Focus(FocusState.Programmatic);
+        (var after, AfterSession) = (AfterSession, null);
+        after?.Invoke();
         await closing;
     }
 
@@ -302,6 +310,8 @@ public sealed partial class MainWindow : Window
         if (view != _session) return;
         var c = view.Controller;
         view.EndSmall();
+        // While the view still listens, or its strip would stay hidden for the next session.
+        if (Chrome.FullScreen) Chrome.SetFullScreen(false);
         Home.Visibility = Visibility.Visible;
         view.Release();
         SessionLayer.Children.Remove(view);
@@ -310,7 +320,6 @@ public sealed partial class MainWindow : Window
         Devices.NoteShown();
         if (_origin != null) Moves.Visual(_origin).Opacity = 1;
         _origin = null;
-        if (Chrome.FullScreen) Chrome.SetFullScreen(false);
         Chrome.Aspect = 0;
         Chrome.OnTop = false;
         Chrome.SetMinimum(880, 600);
@@ -353,7 +362,16 @@ public sealed partial class MainWindow : Window
         _hub.Store.Touch();
         if (AllowClose) return;
         e.Cancel = true;
-        if (_session != null) { EndSession(_session); return; }
+        // One click is enough: the session ends, then the window goes where it goes without a session.
+        if (_session is { } view) { if (view.Leaving) return; AfterSession = Leave; EndSession(view); return; }
+        Leave();
+    }
+
+    /// <summary>What to do once the session that is ending has gone.</summary>
+    internal Action? AfterSession { get; set; }
+
+    private void Leave()
+    {
         if (_hub.Settings.CloseToTray) { AppWindow.Hide(); HiddenToTray?.Invoke(); }
         else ((App)Application.Current).Quit();
     }

@@ -18,7 +18,7 @@ function Fail([string]$message) {
 }
 
 $props = Get-Content (Join-Path $root 'windows\Directory.Build.props') -Raw -Encoding UTF8
-$version = '1.1.1'
+$version = '1.2.0'
 if ($props -match '<Version>([^<]+)</Version>') { $version = $Matches[1].Trim() }
 $dist = Join-Path $root 'dist'
 $payload = Join-Path $dist 'win-x64'

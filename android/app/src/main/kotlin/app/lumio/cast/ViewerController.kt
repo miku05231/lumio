@@ -23,17 +23,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.lumio.cast.media.AudioPlayer
+import app.lumio.cast.media.SoundGate
 import app.lumio.cast.media.VideoDecoder
 import app.lumio.cast.session.OverlayLayout
 import app.lumio.cast.session.TouchEngine
 import app.lumio.cast.session.TouchMode
 import app.lumio.cast.session.TouchOutput
+import app.lumio.cast.session.RemotePointer
 import app.lumio.cast.session.Viewport
 import app.lumio.cast.session.Vk
 import app.lumio.cast.session.KeyMap
 import app.lumio.cast.session.MacroAction
 import app.lumio.cast.session.ControlKind
 import app.lumio.cast.session.OverlayControl
+import app.lumio.core.Log
 import app.lumio.core.CursorShape
 import app.lumio.core.LumioNode
 import app.lumio.core.PadButton
@@ -70,7 +73,7 @@ class ViewerController(
     private val onProblem: (String) -> Unit,
 ) : SessionUi {
     val decoder: VideoDecoder = VideoDecoder({}, { codec -> notice = "这台手机无法解码 ${codec.label}" })
-    private val audioPlayer: AudioPlayer? = if (request.audio) try { AudioPlayer(app) } catch (e: Exception) { null } else null
+    private val sound = SoundGate(try { AudioPlayer(app) } catch (e: Exception) { null }, request.audio)
     val session: ViewerSession
     override val stateFlow: kotlinx.coroutines.flow.StateFlow<ViewerState> get() = session.state
     private var attachedSurface: Surface? = null
@@ -98,8 +101,13 @@ class ViewerController(
     override var runningMacroId: Int? by mutableStateOf(null)
         private set
 
+    private val clips: ClipboardManager? = app.getSystemService(ClipboardManager::class.java)
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { shareClip() }
+    /** Only what is copied during the session is sent, never what was there before. */
+    private var lastClip = System.currentTimeMillis()
+
     // Local view state
-    override var viewport by mutableStateOf(Viewport())
+    override var viewport by mutableStateOf(Viewport(fill = settings.values.value.fill))
     override var touchMode by mutableStateOf(prefs.mode)
         private set
     override var padLayout by mutableStateOf(prefs.pad ?: OverlayLayout.gamepad)
@@ -119,11 +127,22 @@ class ViewerController(
     override var cursorVisible by mutableStateOf(false)
     override var cursorBitmap by mutableStateOf<ImageBitmap?>(null)
     private var cursorShape: CursorShape? = null
+    override var cursorHotX by mutableStateOf(0)
+        private set
+    override var cursorHotY by mutableStateOf(0)
+        private set
+    override var pointerHidden by mutableStateOf(false)
+        private set
+    private val pointer = RemotePointer()
     override var pointerU by mutableStateOf(0.5f)
     override var pointerV by mutableStateOf(0.5f)
     override var showStats by mutableStateOf(settings.values.value.showStats)
     override var smooth by mutableStateOf(settings.values.value.smooth)
-    override var audioOn by mutableStateOf(settings.values.value.playAudio)
+    override var audioOn by mutableStateOf(request.audio)
+    override var bitrateNow by mutableStateOf(request.bitrateKbps)
+        private set
+    override var fpsNow by mutableStateOf(settings.values.value.fps)
+        private set
     override var zoomOnly by mutableStateOf(false)
         private set
     override fun changeZoomOnly(on: Boolean) { zoomOnly = on; engine.zoomOnly = on }
@@ -139,7 +158,8 @@ class ViewerController(
             val vp = viewport
             val u = vp.u(x).coerceIn(0.0, 1.0)
             val v = vp.v(y).coerceIn(0.0, 1.0)
-            pointerU = u.toFloat(); pointerV = v.toFloat()
+            pointer.to(u.toFloat(), v.toFloat())
+            showPointer()
             session.pointerAbsolute(u, v)
         }
 
@@ -147,13 +167,11 @@ class ViewerController(
             val vp = viewport
             val sx = if (vp.width > 0f) vp.videoWidth / vp.width else 1f
             val sy = if (vp.height > 0f) vp.videoHeight / vp.height else 1f
-            val ax = (dx * sx).roundToInt(); val ay = (dy * sy).roundToInt()
-            session.pointerRelative(ax, ay)
-            pointerU = (pointerU + ax.toFloat() / vp.videoWidth.coerceAtLeast(1)).coerceIn(0f, 1f)
-            pointerV = (pointerV + ay.toFloat() / vp.videoHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+            movePointer(dx * sx, dy * sy)
         }
 
-        override fun button(button: Int, down: Boolean) { session.button(button, down) }
+        override fun button(button: Int, down: Boolean) =
+            if (pointer.click(SystemClock.uptimeMillis())) session.button(button, down, pointer.u.toDouble(), pointer.v.toDouble()) else session.button(button, down)
         override fun wheel(vertical: Int, horizontal: Int) { session.wheel(vertical, horizontal) }
         override fun transform(factor: Float, focusX: Float, focusY: Float, dx: Float, dy: Float) {
             viewport = viewport.transformed(factor, focusX, focusY, dx, dy)
@@ -176,7 +194,8 @@ class ViewerController(
             override fun onRumble(pad: Int, low: Int, high: Int) { main.post { rumble(low, high) } }
             override fun onNotice(text: String) { main.post { notice = text; onProblem(text) } }
         }
-        session = node.connect(device, request, decoder, audioPlayer, hooks)
+        session = node.connect(device, request, decoder, sound, hooks)
+        try { clips?.addPrimaryClipChangedListener(clipListener) } catch (_: Exception) {}
         engine.mode = touchMode
         engine.pointerSpeed = settings.values.value.pointerSpeed
         engine.naturalScroll = settings.values.value.naturalScroll
@@ -191,12 +210,23 @@ class ViewerController(
         // only operates in the foreground; the high-performance one covers the rest of the time.
         // Some devices or policies refuse either lock, so every step is best-effort.
         scope.launch {
+            var screen: String? = null
+            var live = false
             session.state.collect { value ->
+                val streams = value.phase == SessionPhase.STREAMING
+                if (streams && (!live || value.displayId != screen)) {
+                    // Another screen or a new connection: where its pointer is has to be found out again.
+                    pointer.reset()
+                    pointerHidden = false
+                }
+                live = streams
+                if (streams) screen = value.displayId
                 // A paused viewer keeps receiving/decoding while the screen is off, but must not
                 // keep the Wi-Fi radio pinned: a later stats update must not silently reacquire.
                 locksWanted = !paused && (value.phase == SessionPhase.STREAMING || value.phase == SessionPhase.RECONNECTING)
                 if (locksWanted) streamLocks.acquire() else streamLocks.release()
                 if (!locksWanted) stopMacro()
+                if (value.phase != SessionPhase.STREAMING) try { vibrator?.cancel() } catch (_: Exception) {}
             }
         }
     }
@@ -207,19 +237,19 @@ class ViewerController(
         if (touchMode == mode) return
         touchMode = mode
         engine.mode = mode
+        pointer.reset()
         settings.updateDevice(fingerprint) { it.copy(mode = mode) }
     }
 
     override fun toggleFill() {
         val next = !viewport.fill
         viewport = viewport.copy(fill = next, zoom = 1f, panX = 0f, panY = 0f).bounded()
-        settings.update { it.copy(fill = next) }
     }
 
     override fun resetZoom() { viewport = viewport.copy(zoom = 1f, panX = 0f, panY = 0f).bounded() }
 
     override fun setBitrate(kbps: Int) {
-        settings.update { it.copy(bitrateKbps = kbps) }
+        bitrateNow = kbps
         session.setBitrate(kbps)
     }
 
@@ -229,7 +259,7 @@ class ViewerController(
             app.getSystemService(android.hardware.display.DisplayManager::class.java)
                 ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate
         } catch (_: Exception) { null }
-        settings.update { it.copy(fps = fps) }
+        fpsNow = fps
         session.setFps(DisplayPolicy.frameRate(hz, fps))
     }
 
@@ -237,6 +267,7 @@ class ViewerController(
         audioOn = on
         settings.update { it.copy(playAudio = on) }
         session.setAudio(on)
+        sound.on = on
     }
 
     override fun changeViewOnly(on: Boolean) {
@@ -261,12 +292,10 @@ class ViewerController(
     override fun changeSmooth(on: Boolean) {
         smooth = on
         decoder.smooth = on
-        settings.update { it.copy(smooth = on) }
     }
 
     override fun setStats(on: Boolean) {
         showStats = on
-        settings.update { it.copy(showStats = on) }
     }
 
     override fun changeKeysVisible(on: Boolean) {
@@ -308,6 +337,7 @@ class ViewerController(
         if (event.keyCode == KeyEvent.KEYCODE_BACK) return false
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
         val vk = KeyMap.virtualKey(event.keyCode) ?: return false
+        pointer.acted(SystemClock.uptimeMillis())
         session.key(vk, KeyMap.scanCode(event.keyCode), event.action == KeyEvent.ACTION_DOWN)
         return true
     }
@@ -327,6 +357,7 @@ class ViewerController(
     override fun sendKey(vk: Int) {
         val s = state
         if (closed || !canSend(s)) return
+        pointer.acted(SystemClock.uptimeMillis())
         session.key(vk, 0, true)
         session.key(vk, 0, false)
     }
@@ -335,7 +366,7 @@ class ViewerController(
     override fun sendChord(keys: List<Int>) {
         val s = state
         if (closed || keys.isEmpty() || !canSend(s)) return
-        session.chord(*keys.toIntArray())
+        pointer.acted(SystemClock.uptimeMillis()); session.chord(*keys.toIntArray())
     }
 
     /**
@@ -390,6 +421,7 @@ class ViewerController(
     // --------------------------------------------------------- physical gamepad
 
     private var padMask = 0
+    private var hatMask = 0
     private var padLx = 0
     private var padLy = 0
     private var padRx = 0
@@ -400,7 +432,7 @@ class ViewerController(
     private fun pushPhysicalPad() {
         val s = state
         if (closed || !canSend(s)) return
-        session.gamepad(0, PadState(padMask, padLt, padRt, padLx, padLy, padRx, padRy))
+        session.gamepad(0, PadState(padMask or hatMask, padLt, padRt, padLx, padLy, padRx, padRy))
     }
 
     /** One local gate for every path that can send input. The core repeats these checks. */
@@ -451,14 +483,17 @@ class ViewerController(
         padLy = signed(-axis(MotionEvent.AXIS_Y))
         padRx = signed(axis(MotionEvent.AXIS_Z))
         padRy = signed(-axis(MotionEvent.AXIS_RZ))
-        padLt = (axis(MotionEvent.AXIS_LTRIGGER).coerceIn(0f, 1f) * 255f).toInt()
-        padRt = (axis(MotionEvent.AXIS_RTRIGGER).coerceIn(0f, 1f) * 255f).toInt()
+        // Some controllers call their triggers brake and gas.
+        padLt = (max(axis(MotionEvent.AXIS_LTRIGGER), axis(MotionEvent.AXIS_BRAKE)).coerceIn(0f, 1f) * 255f).toInt()
+        padRt = (max(axis(MotionEvent.AXIS_RTRIGGER), axis(MotionEvent.AXIS_GAS)).coerceIn(0f, 1f) * 255f).toInt()
+        // The D-pad of most controllers comes as an axis, not as keys.
+        hatMask = PadRules.hat(axis(MotionEvent.AXIS_HAT_X), axis(MotionEvent.AXIS_HAT_Y))
         pushPhysicalPad()
         return true
     }
 
     override fun releasePhysicalPad() {
-        padMask = 0; padLx = 0; padLy = 0; padRx = 0; padRy = 0; padLt = 0; padRt = 0
+        padMask = 0; hatMask = 0; padLx = 0; padLy = 0; padRx = 0; padRy = 0; padLt = 0; padRt = 0
         pushPhysicalPad()
     }
 
@@ -500,7 +535,7 @@ class ViewerController(
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - lastMouseX; val dy = event.y - lastMouseY
                 lastMouseX = event.x; lastMouseY = event.y
-                if (dx != 0f || dy != 0f) session.pointerRelative((dx * 1.6f).roundToInt(), (dy * 1.6f).roundToInt())
+                if (dx != 0f || dy != 0f) movePointer(dx * 1.6f, dy * 1.6f)
                 return true
             }
         }
@@ -520,7 +555,7 @@ class ViewerController(
             MotionEvent.ACTION_HOVER_MOVE -> {
                 val rx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
                 val ry = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
-                if (rx != 0f || ry != 0f) session.pointerRelative((rx * 1.6f).roundToInt(), (ry * 1.6f).roundToInt())
+                if (rx != 0f || ry != 0f) movePointer(rx * 1.6f, ry * 1.6f)
                 return true
             }
         }
@@ -534,7 +569,7 @@ class ViewerController(
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
                 val rx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
                 val ry = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
-                if (rx != 0f || ry != 0f) session.pointerRelative((rx * 1.6f).roundToInt(), (ry * 1.6f).roundToInt())
+                if (rx != 0f || ry != 0f) movePointer(rx * 1.6f, ry * 1.6f)
                 return true
             }
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
@@ -574,7 +609,8 @@ class ViewerController(
         try { engine.cancel() } catch (_: Exception) {}
         releasePhysicalPad()
         if (mouseCaptured) releaseMouseCapture()
-        try { audioPlayer?.stop() } catch (_: Exception) {}
+        try { vibrator?.cancel() } catch (_: Exception) {}
+        try { sound.paused = true } catch (_: Exception) {}
         try { decoder.setSurface(null) } catch (_: Exception) {}
     }
 
@@ -586,12 +622,7 @@ class ViewerController(
         try {
             if (surface != null && surface.isValid) decoder.setSurface(surface) else decoder.setSurface(null)
         } catch (_: Exception) {}
-        if (audioOn && state.phase != SessionPhase.ENDED) {
-            try {
-                val receiver = session.audioReceiver
-                if (receiver != null && audioPlayer != null) audioPlayer.start(receiver)
-            } catch (_: Exception) {}
-        }
+        try { sound.paused = false } catch (_: Exception) {}
         val phase = session.state.value.phase
         locksWanted = phase == SessionPhase.STREAMING || phase == SessionPhase.RECONNECTING
         if (locksWanted) streamLocks.acquire()
@@ -603,15 +634,49 @@ class ViewerController(
         if (closed) return
         val previous = cursorShape
         val png = shape.png
-        if (shape.visible && png != null && (previous?.id != shape.id || cursorBitmap == null)) {
-            cursorBitmap = try {
-                val bmp = BitmapFactory.decodeByteArray(png, 0, png.size)
-                bmp?.asImageBitmap()
-            } catch (_: Exception) { null }
+        // The session fills in the picture of a shape that was sent before; the same picture is not decoded twice.
+        if (png != null && (previous?.png !== png || cursorBitmap == null)) {
+            cursorBitmap = try { BitmapFactory.decodeByteArray(png, 0, png.size)?.asImageBitmap() } catch (_: Exception) { null }
         }
-        if (!shape.visible || shape.png == null) cursorBitmap = if (shape.visible) cursorBitmap else null
-        cursorShape = shape
+        if (png != null) { cursorShape = shape; cursorHotX = shape.hotX; cursorHotY = shape.hotY }
+        pointer.shown(shape.visible, SystemClock.uptimeMillis())
+        pointerHidden = !shape.visible
         cursorVisible = shape.visible && cursorBitmap != null
+    }
+
+    private fun showPointer() { pointerU = pointer.u; pointerV = pointer.v }
+
+    /** By pixels of the picture, from a finger or from a mouse at this phone. */
+    private fun movePointer(dx: Float, dy: Float) {
+        val vp = viewport
+        pointer.by(dx, dy, vp.videoWidth, vp.videoHeight, SystemClock.uptimeMillis(), session::pointerAbsolute, session::pointerRelative)
+        showPointer()
+    }
+
+    // ------------------------------------------------------------ the clipboard of this phone
+
+    /** Sends what was copied on this phone. Android lets only the app in front look, so coming back asks again. */
+    fun shareClip() {
+        if (closed || paused || !settings.values.value.allowClipboard || state.phase != SessionPhase.STREAMING) return
+        try {
+            val about = clips?.primaryClipDescription ?: return
+            if (!ClipRule.isNew(about, lastClip)) return
+            lastClip = about.timestamp
+            if (!ClipRule.maySend(about)) return
+            val item = clips.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return
+            val picture = item.uri?.takeIf { about.hasMimeType("image/*") }
+            if (picture == null) { item.text?.toString()?.takeIf { it.isNotEmpty() }?.let(session::sendClipboardText); return }
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    app.contentResolver.openInputStream(picture)?.use { BitmapFactory.decodeStream(it, null, size) }
+                    if (size.outWidth <= 0 || size.outWidth.toLong() * size.outHeight > ClipRule.MAX_PIXELS) return@launch
+                    val image = app.contentResolver.openInputStream(picture)?.use { BitmapFactory.decodeStream(it) } ?: return@launch
+                    val png = java.io.ByteArrayOutputStream().also { image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    session.sendClipboardImage(png.toByteArray())
+                } catch (e: Exception) { Log.w("ViewerController", "clipboard picture: ${e.message}") }
+            }
+        } catch (e: Exception) { Log.w("ViewerController", "clipboard: ${e.message}") }
     }
 
     private fun copyText(text: String) {
@@ -642,10 +707,11 @@ class ViewerController(
     private fun rumble(low: Int, high: Int) {
         val strength = max(low, high)
         try {
-            if (strength <= 0) { vibrator?.cancel(); return }
+            // One that was still on its way when the session ended would never be stopped.
+            if (strength <= 0 || closed || paused) { vibrator?.cancel(); return }
             if (!settings.values.value.haptics) return
-            val ms = (70 + strength.coerceIn(1, 255)).toLong()
-            vibrator?.vibrate(VibrationEffect.createOneShot(ms, strength.coerceIn(1, 255)))
+            // The other side speaks up only when the strength changes: go on until then.
+            vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(1000), intArrayOf(PadRules.amplitude(strength)), 0))
         } catch (_: Exception) {}
     }
 
@@ -660,7 +726,8 @@ class ViewerController(
         try { engine.cancel() } catch (_: Exception) {}
         try { session.close() } catch (_: Exception) {}
         streamLocks.release()
-        try { audioPlayer?.stop() } catch (_: Exception) {}
+        try { clips?.removePrimaryClipChangedListener(clipListener) } catch (_: Exception) {}
+        try { sound.stop() } catch (_: Exception) {}
         try { decoder.release() } catch (_: Exception) {}
         try { vibrator?.cancel() } catch (_: Exception) {}
         scope.cancel()

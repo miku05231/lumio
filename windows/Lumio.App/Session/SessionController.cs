@@ -109,6 +109,7 @@ public sealed class SessionController
         if (ViewOnly) Extras?.SetViewOnly(true);
         if (MuteHost) Extras?.SetMuteHost(true);
         if (LockOnEnd) Extras?.SetLockOnEnd(true);
+        _privacyAgain = Privacy;
         session.Audio.Volume = Volume;
         session.Audio.Muted = Muted;
         void Mine(Action a) => _hub.Ui(() => { if (mine == _generation && !_closed) a(); });
@@ -120,8 +121,16 @@ public sealed class SessionController
         OnChanged();
     }
 
+    private bool _privacyAgain;
+
     private void OnChanged()
     {
+        // The other side says only with the stream whether it can cover its screen.
+        if (_privacyAgain && Session is { Phase: SessionPhase.Streaming } ready)
+        {
+            _privacyAgain = false;
+            if (ready.Caps.Privacy) ready.SetPrivacy(true); else Privacy = false;
+        }
         Device = Session?.Device ?? Device;
         if (DisplayId == null && Session is { } s && s.Displays.Count > 0) DisplayId = (s.Displays.FirstOrDefault(d => d.Primary) ?? s.Displays[0]).Id;
         if (Phase is SessionPhase.Reconnecting or SessionPhase.Ended) KeepPictureAsync().Watch("last picture");

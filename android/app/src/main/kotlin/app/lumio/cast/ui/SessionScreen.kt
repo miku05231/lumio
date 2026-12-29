@@ -149,6 +149,7 @@ fun SessionScreen(
     val view = LocalView.current
     val state by controller.stateFlow.collectAsState()
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val handle = remember { HandlePlace() }
     var surface by remember { mutableStateOf<Surface?>(null) }
     var stageView by remember { mutableStateOf<SurfaceView?>(null) }
     val fingerprint = controller.device.fingerprint
@@ -257,13 +258,13 @@ fun SessionScreen(
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                (vp.left + vp.width * controller.pointerU).roundToInt(),
-                                (vp.top + vp.height * controller.pointerV).roundToInt(),
+                                (vp.left + vp.width * controller.pointerU - controller.cursorHotX).roundToInt(),
+                                (vp.top + vp.height * controller.pointerV - controller.cursorHotY).roundToInt(),
                             )
                         }
                         .size(with(density) { bitmap.width.toDp() }, with(density) { bitmap.height.toDp() }),
                 )
-            } else if (controller.touchMode != TouchMode.DIRECT && state.hasPicture) {
+            } else if (controller.touchMode != TouchMode.DIRECT && state.hasPicture && !controller.pointerHidden) {
                 Box(
                     Modifier
                         .offset {
@@ -390,6 +391,7 @@ fun SessionScreen(
                 if (!controller.sheetOpen && !controller.keyboardOpen && !controller.mouseCaptured) {
                     SessionHandle(
                         controller = controller,
+                        place = handle,
                         containerSize = boxSize,
                         modifier = Modifier.align(Alignment.TopStart),
                     )
@@ -454,8 +456,8 @@ internal fun SessionConnectionOverlay(state: ViewerState, onExit: () -> Unit, mo
         }
         val note = when (state.phase) {
             SessionPhase.PAIRING -> "先看两边的数字是不是一样"
-            SessionPhase.CONNECTING, SessionPhase.STARTING -> null
-            SessionPhase.RECONNECTING -> "请确认${name}还在同一个网络里"
+            SessionPhase.CONNECTING, SessionPhase.STARTING -> state.waiting
+            SessionPhase.RECONNECTING -> state.waiting ?: "请确认${name}还在同一个网络里"
             else -> state.endReason?.takeIf { it.isNotBlank() } ?: "${name}结束了这次连接"
         }
         if (state.phase == SessionPhase.CONNECTING || state.phase == SessionPhase.STARTING || state.phase == SessionPhase.RECONNECTING) {
@@ -669,37 +671,41 @@ private fun OverlayToolbar(controller: SessionUi, modifier: Modifier = Modifier)
     }
 }
 
+/** Where the handle rests. Kept outside of it, because it goes away while a sheet is open. */
+private class HandlePlace {
+    var onLeft by mutableStateOf(true)
+    var fractionY by mutableFloatStateOf(0.38f)
+}
+
 /** A round handle that hugs either edge; drag it down the edge and it remembers that side for the session. */
 @Composable
-private fun SessionHandle(controller: SessionUi, containerSize: IntSize, modifier: Modifier = Modifier) {
+private fun SessionHandle(controller: SessionUi, place: HandlePlace, containerSize: IntSize, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val hapticsEnabled = LocalHapticsEnabled.current
     val diameter = 46.dp
     val diameterPx = with(density) { diameter.toPx() }
-    var onLeft by remember { mutableStateOf(true) }
-    var fractionY by remember { mutableFloatStateOf(0.38f) }
     var dragging by remember { mutableStateOf(false) }
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
     val width = containerSize.width.toFloat()
     val height = containerSize.height.toFloat()
     val edge = 12.dp.value * density.density
-    val restX = if (onLeft) edge else (width - diameterPx - edge).coerceAtLeast(0f)
-    val restY = ((height - diameterPx).coerceAtLeast(0f) * fractionY)
+    val restX = if (place.onLeft) edge else (width - diameterPx - edge).coerceAtLeast(0f)
+    val restY = ((height - diameterPx).coerceAtLeast(0f) * place.fractionY)
     val y = restY + dragY
     val x = restX
     val shownX = if (dragging) (x + dragX).coerceIn(edge, (width - diameterPx - edge).coerceAtLeast(0f)) else restX
     val shownY = if (dragging) y.coerceIn(0f, (height - diameterPx).coerceAtLeast(0f)) else restY
     Box(
         modifier.offset { IntOffset(shownX.roundToInt(), shownY.roundToInt()) }.size(diameter)
-            .pointerInput(containerSize, onLeft, fractionY) {
+            .pointerInput(containerSize, place.onLeft, place.fractionY) {
                 detectDragGestures(
                     onDragStart = { dragging = true; dragX = 0f; dragY = 0f },
                     onDragEnd = {
                         val centerX = x + dragX + diameterPx / 2f
-                        onLeft = centerX < width / 2f
-                        fractionY = ((restY + dragY) / (height - diameterPx).coerceAtLeast(1f)).coerceIn(0.08f, 0.88f)
+                        place.onLeft = centerX < width / 2f
+                        place.fractionY = ((restY + dragY) / (height - diameterPx).coerceAtLeast(1f)).coerceIn(0.08f, 0.88f)
                         dragging = false
                     },
                     onDragCancel = { dragging = false; dragX = 0f; dragY = 0f },
@@ -844,9 +850,10 @@ private fun DockSheet(controller: SessionUi, canControl: Boolean, onDismiss: () 
                                                 } else controller.resetZoom()
                                             }
                                             DockAction.VIEW_ONLY -> controller.changeViewOnly(!state.viewOnly)
-                                            DockAction.KEYBOARD -> controller.keyboardOpen = !controller.keyboardOpen
-                                            DockAction.GAMEPAD -> controller.padVisible = !controller.padVisible
-                                            DockAction.SHORTCUTS -> controller.changeKeysVisible(!controller.keysVisible)
+                                            // What these open lies under the sheet, so the sheet makes room.
+                                            DockAction.KEYBOARD -> { controller.keyboardOpen = !controller.keyboardOpen; controller.sheetOpen = false }
+                                            DockAction.GAMEPAD -> { controller.padVisible = !controller.padVisible; if (controller.padVisible) controller.sheetOpen = false }
+                                            DockAction.SHORTCUTS -> { controller.changeKeysVisible(!controller.keysVisible); if (controller.keysVisible) controller.sheetOpen = false }
                                             DockAction.AUDIO -> controller.setAudio(!controller.audioOn)
                                             DockAction.ZOOM_ONLY -> controller.changeZoomOnly(!controller.zoomOnly)
                                             DockAction.DISCONNECT -> { controller.sheetOpen = false; onDisconnect() }
@@ -869,8 +876,9 @@ private fun Modifier.semanticsLabel(label: String): Modifier = this.then(Modifie
 @Composable
 private fun QualityDialog(controller: SessionUi, state: ViewerState) {
     val colors = LocalLumioColors.current
-    var bitrate by remember { mutableIntStateOf(controller.preferences.bitrateKbps) }
-    var fps by remember { mutableIntStateOf(controller.preferences.fps) }
+    var bitrate by remember { mutableIntStateOf(controller.bitrateNow) }
+    var fps by remember { mutableIntStateOf(controller.fpsNow) }
+    val decides = state.controlling && !state.watching
     Dialog(onDismissRequest = { controller.qualityOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
             FloatingSurface(Modifier.widthIn(max = 430.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
@@ -880,33 +888,38 @@ private fun QualityDialog(controller: SessionUi, state: ViewerState) {
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text("画质与会话", style = MaterialTheme.typography.titleLarge.copy(color = colors.ink))
-                            Text("只影响这次会话", style = MaterialTheme.typography.bodySmall.copy(color = colors.inkSoft))
+                            Text("只影响这次会话，默认值在设置里", style = MaterialTheme.typography.bodySmall.copy(color = colors.inkSoft))
                         }
                         IconButton(onClick = { controller.qualityOpen = false }) { Icon(Icons.Rounded.Close, "关闭画质设置", tint = colors.inkSoft) }
                     }
                     Spacer(Modifier.height(14.dp))
-                    Text("码率上限", style = MaterialTheme.typography.titleMedium.copy(color = colors.ink))
-                    Spacer(Modifier.height(8.dp))
-                    listOf(0 to "自动", 4000 to "4 Mbps", 8000 to "8 Mbps", 12000 to "12 Mbps", 20000 to "20 Mbps").chunked(3).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { (value, label) ->
-                                OptionChip(label, bitrate == value, Modifier.weight(1f)) { bitrate = value; controller.setBitrate(value) }
+                    if (decides) {
+                        Text("码率上限", style = MaterialTheme.typography.titleMedium.copy(color = colors.ink))
+                        Spacer(Modifier.height(8.dp))
+                        listOf(0 to "自动", 4000 to "4 Mbps", 8000 to "8 Mbps", 12000 to "12 Mbps", 20000 to "20 Mbps").chunked(3).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                row.forEach { (value, label) ->
+                                    OptionChip(label, bitrate == value, Modifier.weight(1f)) { bitrate = value; controller.setBitrate(value) }
+                                }
+                                if (row.size < 3) Spacer(Modifier.weight(1f))
                             }
-                            if (row.size < 3) Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.height(8.dp))
                         }
                         Spacer(Modifier.height(8.dp))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text("帧率", style = MaterialTheme.typography.titleMedium.copy(color = colors.ink))
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(30, 60, 90, 120).forEach { value ->
-                            OptionChip("$value fps", fps == value, Modifier.weight(1f)) { fps = value; controller.setFps(value) }
+                        Text("帧率", style = MaterialTheme.typography.titleMedium.copy(color = colors.ink))
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(30, 60, 90, 120).forEach { value ->
+                                OptionChip("$value fps", fps == value, Modifier.weight(1f)) { fps = value; controller.setFps(value) }
+                            }
                         }
+                        Spacer(Modifier.height(6.dp))
+                        Text("帧率不会超过这台设备的屏幕刷新率。", style = MaterialTheme.typography.bodySmall.copy(color = colors.inkFaint))
+                        Spacer(Modifier.height(12.dp))
+                    } else {
+                        Text("你在观看，码率和帧率由控制的人决定。", style = MaterialTheme.typography.bodyMedium.copy(color = colors.inkSoft))
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text("帧率不会超过这台设备的屏幕刷新率。", style = MaterialTheme.typography.bodySmall.copy(color = colors.inkFaint))
-                    Spacer(Modifier.height(12.dp))
                     SettingSwitchRow(title = "铺满屏幕", description = "裁掉黑边，铺满后可以拖动画面查看边缘", checked = controller.viewport.fill, onChange = { controller.toggleFill() })
                     SettingSwitchRow(title = "平滑解码", description = "让帧间隔更均匀，略微增加延迟", checked = controller.smooth, onChange = { controller.changeSmooth(it) })
                     SettingSwitchRow(title = "显示实时数据", description = "在画面顶部显示帧率、码率与延迟", checked = controller.showStats, onChange = { controller.setStats(it) })

@@ -352,9 +352,14 @@ internal sealed class VideoSource : IVideoSource
         Format = p.Encoder.Format;
     }
 
+    private const int MousePresent = 19;
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+
     private void ReportPointer(in PointerState pointer)
     {
         if (_pointerInPicture || CursorChanged == null || pointer.Image == null) return;
+        // Without a mouse Windows never draws a pointer. That is no program hiding it, and the viewer goes on drawing its own.
+        if (!pointer.Visible && GetSystemMetrics(MousePresent) == 0) return;
         var id = pointer.Image.Id;
         var stamp = pointer.Visible ? 1L : 0L;
         if (Volatile.Read(ref _lastPointerEvent) == stamp && _lastPointerId == id) return;

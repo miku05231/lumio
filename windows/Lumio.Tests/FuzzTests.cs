@@ -299,7 +299,7 @@ public static class FuzzTests
             new DisplaysMsg { Displays = displays },
             new CursorMsg { Visible = true, Id = 3, HotX = 1, HotY = 2, Width = 32, Height = 32, Png = Convert.ToBase64String(Enumerable.Range(0, 100).Select(i => (byte)i).ToArray()) },
             new RumbleMsg { Pad = 1, Low = 200, High = 400 },
-            new ViewersMsg { Count = 3, Controlling = true },
+            new ViewersMsg { Count = 3, Controlling = true }, new WaitingMsg { Message = "请在“手机”上同意投屏" },
             new OfferMsg { TransferId = 77, Name = "report.pdf", Size = 123456789, Index = 0, Count = 3 },
             new AcceptMsg { TransferId = 77, Offset = 4096 },
             new RefuseMsg { TransferId = 77, Reason = "磁盘空间不足" },
@@ -312,7 +312,7 @@ public static class FuzzTests
     {
         var rng = new Rng(3003);
         var messages = AllMessages();
-        Check.Equal(31, messages.Count, "every control message type has a sample");
+        Check.Equal(32, messages.Count, "every control message type has a sample");
         int index = 0;
         foreach (var m in messages)
         {

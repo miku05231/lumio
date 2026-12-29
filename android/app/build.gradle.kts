@@ -22,8 +22,8 @@ android {
         applicationId = "app.lumio.cast"
         minSdk = 29
         targetSdk = 35
-        versionCode = 111
-        versionName = "1.1.1"
+        versionCode = 120
+        versionName = "1.2.0"
         resourceConfigurations += "zh-rCN"
     }
 

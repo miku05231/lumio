@@ -163,6 +163,10 @@ private fun padBaseSize(kind: ControlKind): DpSize = when (kind) {
     else -> DpSize(56.dp, 56.dp)
 }
 
+/** The slider's middle is the look from before it had an effect, so saved layouts stay as they were. */
+internal fun padAlpha(opacity: Float): Float =
+    if (opacity <= 0.6f) opacity / 0.6f * 0.86f else 0.86f + (opacity - 0.6f) / 0.4f * 0.14f
+
 private fun padLabel(control: OverlayControl): String = when (control.kind) {
     ControlKind.DPAD -> "方向键"
     else -> control.label.ifBlank { Vk.names[control.button] ?: "按键" }
@@ -185,7 +189,8 @@ fun GamepadOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
         val controls = controller.padLayout.controls
             .filter { it.kind != ControlKind.KEYS && it.kind != ControlKind.MACRO }
             .sortedWith(compareBy<OverlayControl> { it.kind == ControlKind.DPAD || it.kind == ControlKind.PAD_BUTTON || it.kind == ControlKind.TRIGGER_LEFT || it.kind == ControlKind.TRIGGER_RIGHT }.thenBy { it.id })
-        val block = editing && controller.layoutPanelOpen
+        // While editing nothing reaches the picture; the controls above this stay movable, also with the panel open.
+        if (editing) Box(Modifier.matchParentSize().absorbPointerInput())
         controls.forEach { control ->
             val placement = placements.getValue(control.id)
             val w = placement.width.dp
@@ -193,9 +198,10 @@ fun GamepadOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
             val left = placement.left.dp
             val top = placement.top.dp
             val selected = editing && controller.editingPadId == control.id
-            val editGestures = if (editing && !block) {
+            val editGestures = if (editing) {
                 Modifier
-                    .layoutEditGestures(controller, control.id, isPad = true, widthPx = widthPx, heightPx = heightPx) {
+                    .layoutEditGestures(controller, control.id, isPad = true, widthPx = widthPx, heightPx = heightPx,
+                        onDrag = { controller.editingPadId = control.id }) {
                         controller.editingPadId = control.id
                         controller.layoutPanelOpen = true
                     }
@@ -212,22 +218,23 @@ fun GamepadOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
                     .then(editGestures),
                 contentAlignment = Alignment.Center,
             ) {
+                val look = Modifier.fillMaxSize().alpha(padAlpha(controller.padLayout.opacity))
                 when (control.kind) {
-                    ControlKind.STICK_LEFT, ControlKind.STICK_RIGHT -> StickControl(control, inputs, editing, selected, Modifier.fillMaxSize())
-                    ControlKind.DPAD -> DPadControl(control, inputs, editing, Modifier.fillMaxSize())
-                    ControlKind.TRIGGER_LEFT, ControlKind.TRIGGER_RIGHT -> TriggerControl(control, inputs, editing, selected, Modifier.fillMaxSize())
-                    else -> FaceButton(control, inputs, editing, selected, Modifier.fillMaxSize())
+                    ControlKind.STICK_LEFT, ControlKind.STICK_RIGHT -> StickControl(control, inputs, editing, selected, look)
+                    ControlKind.DPAD -> DPadControl(control, inputs, editing, look)
+                    ControlKind.TRIGGER_LEFT, ControlKind.TRIGGER_RIGHT -> TriggerControl(control, inputs, editing, selected, look)
+                    else -> FaceButton(control, inputs, editing, selected, look)
                 }
             }
         }
-        if (block) Box(Modifier.matchParentSize().absorbPointerInput())
         if (editing && controller.layoutPanelOpen) {
             val selected = controls.firstOrNull { it.id == controller.editingPadId }
             if (selected != null) {
                 PadEditPanel(controller, selected, Modifier.align(Alignment.BottomCenter))
             }
         } else if (editing) {
-            LayoutEditorControls(controller, isPad = true, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp))
+            // At the top in the middle, the only place without a control: at the bottom it lay over the right stick.
+            LayoutEditorControls(controller, isPad = true, modifier = Modifier.align(Alignment.TopCenter).padding(start = 12.dp, end = 12.dp, top = if (this@BoxWithConstraints.maxHeight < 446.dp) 26.dp else 124.dp))
         }
     }
 }
@@ -243,7 +250,8 @@ fun KeysOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         val fit = (maxWidth.value / 600f).coerceIn(0.8f, 1f)
-        val block = editing && controller.layoutPanelOpen
+        // While editing nothing reaches the picture; the controls above this stay movable, also with the panel open.
+        if (editing) Box(Modifier.matchParentSize().absorbPointerInput())
         controller.keyLayout.controls.forEach { control ->
             val label = control.label.ifBlank { if (control.kind == ControlKind.MACRO) "连招" else Vk.label(control.keys) }
             val w = (58.dp + (label.length.coerceAtMost(8) * 3.5f).dp + if (label.any { it.code > 127 }) 16.dp else 0.dp) * control.scale * fit
@@ -251,9 +259,10 @@ fun KeysOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
             val left = (maxWidth * control.x - w / 2).coerceIn(4.dp, (maxWidth - w - 4.dp).coerceAtLeast(4.dp))
             val top = (maxHeight * control.y - h / 2).coerceIn(4.dp, (maxHeight - h - 4.dp).coerceAtLeast(4.dp))
             val selected = editing && controller.editingKeyId == control.id
-            val editGestures = if (editing && !block) {
+            val editGestures = if (editing) {
                 Modifier
-                    .layoutEditGestures(controller, control.id, isPad = false, widthPx = widthPx, heightPx = heightPx) {
+                    .layoutEditGestures(controller, control.id, isPad = false, widthPx = widthPx, heightPx = heightPx,
+                        onDrag = { controller.editingKeyId = control.id }) {
                         controller.editingKeyId = control.id
                         controller.layoutPanelOpen = true
                     }
@@ -267,7 +276,6 @@ fun KeysOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
                 KeyCap(controller, control, label, editing, Modifier.fillMaxSize())
             }
         }
-        if (block) Box(Modifier.matchParentSize().absorbPointerInput())
         if (editing && !controller.layoutPanelOpen) LayoutEditorControls(controller, isPad = false, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp))
         if (editing && controller.layoutPanelOpen) {
             val selected = controller.keyLayout.controls.firstOrNull { it.id == controller.editingKeyId }
@@ -293,7 +301,6 @@ private fun StickControl(control: OverlayControl, inputs: PadInputs, editing: Bo
     val accent = if (selected) colors.teal else Color.White
     Canvas(
         modifier
-            .alpha(if (editing) 1f else 0.86f)
             .then(
                 if (editing) Modifier else Modifier.pointerInput(control.id) {
                     awaitEachGesture {
@@ -308,7 +315,8 @@ private fun StickControl(control: OverlayControl, inputs: PadInputs, editing: Bo
                                 val clamped = if (len > maxR) d * (maxR / len) else d
                                 knobX = clamped.x / maxR
                                 knobY = clamped.y / maxR
-                                inputs.setStick(control.id, control.kind, knobX, knobY)
+                                // On the screen down is positive, on a stick up is.
+                                inputs.setStick(control.id, control.kind, knobX, -knobY)
                             }
                             held = true
                             if (hapticEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -363,7 +371,6 @@ private fun DPadControl(control: OverlayControl, inputs: PadInputs, editing: Boo
     val activeColor = LocalLumioColors.current.teal
     Canvas(
         modifier
-            .alpha(if (editing) 1f else 0.86f)
             .then(
                 if (editing) Modifier else Modifier.pointerInput(control.id) {
                     awaitEachGesture {
@@ -457,7 +464,6 @@ private fun FaceButton(control: OverlayControl, inputs: PadInputs, editing: Bool
     val shape = CircleShape
     Box(
         modifier
-            .alpha(if (editing) 1f else 0.9f)
             .graphicsLayer { val k = if (pressed) 0.93f else 1f; scaleX = k; scaleY = k }
             .clip(shape)
             .background(bg)
@@ -515,7 +521,6 @@ private fun TriggerControl(control: OverlayControl, inputs: PadInputs, editing: 
     val border = if (active || selected) colors.teal else Color.White.copy(alpha = 0.34f)
     Box(
         modifier
-            .alpha(if (editing) 1f else 0.9f)
             .clip(shape)
             .background(bg)
             .border(1.2.dp, border, shape)
@@ -620,6 +625,7 @@ private fun Modifier.layoutEditGestures(
     isPad: Boolean,
     widthPx: Float,
     heightPx: Float,
+    onDrag: () -> Unit,
     onSelect: () -> Unit,
 ): Modifier {
     val safeW = widthPx.coerceAtLeast(1f)
@@ -634,7 +640,7 @@ private fun Modifier.layoutEditGestures(
             var total = Offset.Zero
             detectDragGestures(
                 onDragStart = {
-                    onSelect()
+                    onDrag()
                     val current = layoutOf(controller, isPad).controls.firstOrNull { it.id == id }
                     startX = current?.x ?: 0.5f
                     startY = current?.y ?: 0.5f
@@ -676,7 +682,7 @@ private fun PadEditPanel(controller: SessionUi, control: OverlayControl, modifie
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("调整“$title”", style = MaterialTheme.typography.titleMedium.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("直接在屏幕上拖动它，或用下面的滑杆调大小与透明度", style = MaterialTheme.typography.bodySmall.copy(color = colors.inkSoft))
+                    Text("直接在屏幕上拖动它，或用下面的滑杆调大小与浓淡", style = MaterialTheme.typography.bodySmall.copy(color = colors.inkSoft))
                 }
                 Spacer(Modifier.width(8.dp))
                 LumioButton("完成", { controller.layoutPanelOpen = false; controller.editingPadId = null }, compact = true)
@@ -686,7 +692,7 @@ private fun PadEditPanel(controller: SessionUi, control: OverlayControl, modifie
                 Text("大小", style = MaterialTheme.typography.bodyMedium.copy(color = colors.inkSoft), modifier = Modifier.width(42.dp))
                 IconButtonTile(Icons.Rounded.Remove, "缩小") {
                     val s = (control.scale - 0.1f).coerceIn(0.5f, 2.5f)
-                    controller.padLayout = controller.padLayout.with(control.copy(scale = s))
+                    controller.savePad(controller.padLayout.with(control.copy(scale = s)))
                 }
                 Slider(
                     value = control.scale,
@@ -704,7 +710,7 @@ private fun PadEditPanel(controller: SessionUi, control: OverlayControl, modifie
                 Text("${((control.scale * 10).roundToInt() / 10f)}×", style = MaterialTheme.typography.bodySmall.copy(color = colors.inkSoft), modifier = Modifier.width(34.dp), textAlign = TextAlign.End)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("透明", style = MaterialTheme.typography.bodyMedium.copy(color = colors.inkSoft), modifier = Modifier.width(42.dp))
+                Text("浓淡", style = MaterialTheme.typography.bodyMedium.copy(color = colors.inkSoft), modifier = Modifier.width(42.dp))
                 Slider(
                     value = controller.padLayout.opacity,
                     onValueChange = { v -> controller.padLayout = controller.padLayout.copy(opacity = v.coerceIn(0.15f, 1f)) },

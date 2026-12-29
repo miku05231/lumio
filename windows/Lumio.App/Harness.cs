@@ -19,7 +19,7 @@ internal sealed class Harness
     [
         "devices", "devices-empty", "pairing-host", "files", "files-empty", "settings",
         "session-pairing", "session", "session-dock", "session-quality", "session-shortcuts",
-        "session-stats", "session-reconnecting", "session-ended", "tour",
+        "session-stats", "session-reconnecting", "session-ended", "tour", "badge",
     ];
 
     private readonly Hub _hub;
@@ -151,6 +151,19 @@ internal sealed class Harness
                 await Until(() => _main.Devices.Me.Screen.Picture != null, 6000, "own live picture");
                 _ = Demo!.SimulatePairing();
                 await Delay(650);
+                break;
+
+            case "badge":
+                // The corner notice has a window of its own; for a picture it is laid over the page.
+                Go("devices");
+                await ShowSettled(700);
+                if (_main.View is Microsoft.UI.Xaml.Controls.Panel page)
+                {
+                    var corner = new Microsoft.UI.Xaml.Controls.Grid { Style = Theme.Look.Style("CornerRoot"), Width = 332, Height = 64, Margin = new Thickness(16), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
+                    corner.Children.Add(new Controls.LiveBadge(() => { }, () => { }) { Viewer = "客厅笔记本" });
+                    page.Children.Add(corner);
+                }
+                await Delay(400);
                 break;
 
             case "files":

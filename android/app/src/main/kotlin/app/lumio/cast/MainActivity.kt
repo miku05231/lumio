@@ -15,6 +15,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import app.lumio.cast.files.SharedFiles
+import app.lumio.cast.service.NotificationHelper
 import app.lumio.cast.ui.LumioRoot
 
 /** One window for the whole app: edge-to-edge Compose, share intents and picture-in-picture. */
@@ -27,7 +28,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
-        handleShareIntent(intent)
+        // After a rotation the same intent comes again; it was dealt with the first time.
+        if (savedInstanceState == null) handleShareIntent(intent)
         setContent { LumioRoot(runtime) }
     }
 
@@ -39,6 +41,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
+        // What another app puts into the intent may not even be readable.
+        val tab = try { intent.getStringExtra(NotificationHelper.EXTRA_TAB) } catch (_: Exception) { null }
+        if (tab != null) runtime.requestedTab.value = tab
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             val files = try { SharedFiles.readIntent(this, intent) } catch (_: Exception) { emptyList() }
             if (files.isNotEmpty()) runtime.offerSharedFiles(files)
@@ -77,6 +82,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        runtime.inFront = true
         if (!runtime.inPip) runtime.viewer?.resumePlayback()
     }
 
@@ -85,6 +91,7 @@ class MainActivity : ComponentActivity() {
      * input is released. Picture-in-picture and multi-window changes keep the stream running.
      */
     override fun onStop() {
+        runtime.inFront = false
         if (!runtime.inPip) runtime.viewer?.pausePlayback()
         super.onStop()
     }
@@ -103,6 +110,11 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         runtime.inPip = isInPictureInPictureMode
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) runtime.viewer?.shareClip()
     }
 
     override fun onDestroy() {

@@ -1,6 +1,6 @@
 package app.lumio.core
 
-const val APP_VERSION = "1.1.1"
+const val APP_VERSION = "1.2.0"
 const val PROTOCOL_VERSION = 1
 const val DISCOVERY_PORT = 47830
 const val CONTROL_PORT = 47831
@@ -63,6 +63,9 @@ data class StreamRequest(
     val maxDatagram: Int = DEFAULT_MAX_DATAGRAM,
     val role: ViewerRole = ViewerRole.CONTROL,
 )
+
+/** How long a request for this screen waits for its owner. */
+internal const val CAST_WAIT_MS = 60_000L
 
 /** What is really being sent. */
 data class VideoFormat(val codec: VideoCodec, val width: Int, val height: Int, val fps: Int, val bitrateKbps: Int)

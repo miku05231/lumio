@@ -146,9 +146,10 @@ fun LumioRoot(runtime: LumioRuntime) {
             try {
                 CastService.start(context, result.resultCode, data)
             } catch (e: Exception) {
+                runtime.node.declineCast()
                 NotificationHelper.alert(context, "无法开始投屏", e.message ?: "请稍后再试")
             }
-        }
+        } else runtime.node.declineCast()
     }
     val audioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
@@ -199,6 +200,7 @@ fun LumioRoot(runtime: LumioRuntime) {
     }
 
     // An incoming "watch my screen" request from a trusted peer asks for fresh MediaProjection consent.
+    val waking by runtime.waking.collectAsState()
     val pendingCaster = runtime.pendingCastRequest.collectAsState().value
 
     LumioTheme(choice = settings.theme, reduceMotion = settings.reduceMotion) {
@@ -216,7 +218,7 @@ fun LumioRoot(runtime: LumioRuntime) {
 
         if (pendingCaster != null) {
             AlertDialog(
-                onDismissRequest = { runtime.pendingCastRequest.value = null },
+                onDismissRequest = { runtime.pendingCastRequest.value = null; runtime.node.declineCast() },
                 containerColor = colors.surface,
                 titleContentColor = colors.ink,
                 textContentColor = colors.inkSoft,
@@ -233,7 +235,7 @@ fun LumioRoot(runtime: LumioRuntime) {
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { runtime.pendingCastRequest.value = null }) {
+                    TextButton(onClick = { runtime.pendingCastRequest.value = null; runtime.node.declineCast() }) {
                         Text("拒绝", color = colors.inkSoft, style = MaterialTheme.typography.titleMedium)
                     }
                 },
@@ -295,7 +297,9 @@ fun LumioRoot(runtime: LumioRuntime) {
                                         pairingRequest = pairing,
                                         discovering = runtime.node.discovering,
                                         onRefresh = { try { runtime.node.refresh() } catch (_: Exception) {} },
-                                        onConnect = { runtime.connect(it) },
+                                        onConnect = { if (it.online) runtime.connect(it) else runtime.wakeAndConnect(it) },
+                                        canWake = runtime::canWake,
+                                        waking = waking,
                                         onWatch = { runtime.connect(it, ViewerRole.WATCH) },
                                         onAnswerPairing = { accept -> runtime.node.pairing.value?.answer(accept) },
                                         modifier = Modifier.fillMaxSize().alpha(1f - backProgress * 0.12f),
@@ -335,6 +339,8 @@ fun LumioRoot(runtime: LumioRuntime) {
                                         onChange = { next -> runtime.settings.update { next } },
                                         onOpenAccessibility = ::openAccessibilitySettings,
                                         modifier = Modifier.fillMaxSize(),
+                                        update = runtime.updater.state.collectAsState().value,
+                                        onUpdate = runtime.updater::next,
                                     )
                                 } }
                             }

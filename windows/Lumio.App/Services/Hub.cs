@@ -74,8 +74,9 @@ public sealed class Hub : IAsyncDisposable
         foreach (var r in Store.Value.Transfers.Take(50))
             Transfers.Add(new Transfer
             {
-                Name = r.Name, Device = r.Device, DeviceId = r.DeviceId, Source = r.Source, Incoming = r.Incoming, Size = r.Size, Done = r.Error == null ? r.Size : 0,
-                State = r.Error == null ? TransferState.Done : TransferState.Failed, Error = r.Error, Path = r.Path, At = r.At,
+                Name = r.Name, Device = r.Device, DeviceId = r.DeviceId, Source = r.Source, Incoming = r.Incoming, Size = r.Size, Done = r.Error == null && !r.Canceled ? r.Size : 0,
+                // Older records know a cancelled transfer only by its text.
+                State = r.Canceled || r.Error == "已取消" ? TransferState.Canceled : r.Error == null ? TransferState.Done : TransferState.Failed, Error = r.Canceled ? null : r.Error, Path = r.Path, At = r.At,
             });
         Node.DevicesChanged += () => Ui(() => DevicesChanged?.Invoke());
         Node.HostChanged += () => Ui(() => HostChanged?.Invoke());
@@ -203,7 +204,7 @@ public sealed class Hub : IAsyncDisposable
     private void Remember()
     {
         Store.Value.Transfers = Transfers.Where(t => !t.Live).Take(50)
-            .Select(t => new TransferRecord(t.Name, t.Device, t.DeviceId, t.Size, t.Incoming, t.State == TransferState.Done ? null : t.Error ?? "已取消", t.Path, t.Source, t.At)).ToList();
+            .Select(t => new TransferRecord(t.Name, t.Device, t.DeviceId, t.Size, t.Incoming, t.State == TransferState.Failed ? t.Error ?? "没有完成" : null, t.Path, t.Source, t.At, t.State == TransferState.Canceled)).ToList();
         Store.Touch();
     }
 

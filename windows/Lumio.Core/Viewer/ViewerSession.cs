@@ -270,6 +270,7 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
                         if (!samePicture) _media?.Reconfigure(f, c.FirstFrame);
                         Raise();
                         break;
+                    case WaitingMsg w: _ctx.Log.Guard("viewer", "notice event", () => Notice?.Invoke(TextRules.Clean(w.Message, 120, "请在对方设备上同意投屏"))); break;
                     case FailedMsg f: return new SessionEnd(TextRules.Clean(f.Message, 200, "对方无法开始投屏"), false);
                     case EndedMsg e: return new SessionEnd(TextRules.Clean(e.Reason, 200, "对方结束了连接"), false);
                     case DisplaysMsg d: _displays = Wire.CleanDisplays(d.Displays); Raise(); break;

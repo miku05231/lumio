@@ -12,7 +12,7 @@ Unicode true
 !include "nsDialogs.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.1.1"
+  !define VERSION "1.2.0"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "..\dist\Lumio-${VERSION}-win-x64-setup.exe"
@@ -70,6 +70,8 @@ UninstPage custom un.DataPage un.DataLeave
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Var Running
+Var Update
+Var HadDesktop
 Var DeleteCheck
 Var DeleteData
 
@@ -79,7 +81,8 @@ Var DeleteData
 
 ; Is a program called Lumio.exe running? tasklist lists running tasks; find turns a match into exit code 0.
 Function CheckRunning
-  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${APPEXE}" /NH | find /I "${APPEXE}"'
+  ; Only of this user: somebody else who is signed in as well has an installation of their own.
+  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${APPEXE}" /FI "USERNAME eq %USERNAME%" /NH | find /I "${APPEXE}"'
   Pop $0
   Pop $1
   ${If} $0 == "0"
@@ -89,12 +92,48 @@ Function CheckRunning
   ${EndIf}
 FunctionEnd
 
+; An update that cannot be done says nothing in silent mode. The old version opens again and tells what happened.
+Function Reopen
+  ${If} $Update == "1"
+  ${AndIf} ${FileExists} "$INSTDIR\${APPEXE}"
+    Exec '"$INSTDIR\${APPEXE}" --update-failed'
+  ${EndIf}
+FunctionEnd
+
+Function .onInstFailed
+  Call Reopen
+FunctionEnd
+
 Function .onInit
   SetShellVarContext current
+  ; /UPDATE: started by Lumio itself, which is about to end. Wait for that, then install and open the new version.
+  StrCpy $Update "0"
+  ${GetParameters} $R9
+  ClearErrors
+  ${GetOptions} $R9 "/UPDATE" $R8
+  ${IfNot} ${Errors}
+    StrCpy $Update "1"
+  ${EndIf}
+  StrCpy $HadDesktop "0"
+  ${If} ${FileExists} "$DESKTOP\Lumio 流光.lnk"
+    StrCpy $HadDesktop "1"
+  ${EndIf}
   Call CheckRunning
+  ${If} $Update == "1"
+    StrCpy $R7 0
+    ${DoWhile} $Running == "1"
+      ${If} $R7 >= 60
+        ${ExitDo}
+      ${EndIf}
+      Sleep 500
+      IntOp $R7 $R7 + 1
+      Call CheckRunning
+    ${Loop}
+  ${EndIf}
   ${If} $Running == "1"
     MessageBox MB_OK|MB_ICONSTOP "${APPNAME} 正在运行，请先退出程序（包括右下角通知区域中的图标），然后再安装或更新。" /SD IDOK
     SetErrorLevel 3
+    Call Reopen
     Abort
   ${EndIf}
 FunctionEnd
@@ -148,14 +187,15 @@ Section "Lumio 流光（必需）" SecMain
   FileClose $0
   Delete "$INSTDIR\.lumio-write-probe"
 
-  ; Program files: the app, the .NET runtime, Windows App SDK, FFmpeg DLLs, the vendor driver package and its licences.
-  SetOutPath "$INSTDIR"
-  File /r "${PAYLOAD}\*.*"
-
-  ; Marker: this folder belongs to Lumio and may be replaced by a later installation or removed by the uninstaller.
+  ; Marker: this folder belongs to Lumio and may be replaced by a later installation or removed by the uninstaller. It comes
+  ; first, so that an installation that was interrupted can simply be repeated.
   FileOpen $0 "$INSTDIR\${MARKER}" w
   FileWrite $0 "${VERSION}"
   FileClose $0
+
+  ; Program files: the app, the .NET runtime, Windows App SDK, FFmpeg DLLs, the vendor driver package and its licences.
+  SetOutPath "$INSTDIR"
+  File /r "${PAYLOAD}\*.*"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -182,8 +222,19 @@ SectionEnd
 
 Section "创建桌面快捷方式" SecDesktop
   SetShellVarContext current
+  ; An update does not bring back a shortcut that somebody has deleted.
+  ${If} $Update == "1"
+  ${AndIf} $HadDesktop == "0"
+    Return
+  ${EndIf}
   CreateShortcut "$DESKTOP\Lumio 流光.lnk" "$INSTDIR\${APPEXE}" "" "$INSTDIR\${APPEXE}" 0
 SectionEnd
+
+Function .onInstSuccess
+  ${If} $Update == "1"
+    Exec '"$INSTDIR\${APPEXE}" --updated'
+  ${EndIf}
+FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Lumio 流光 主程序、运行时、FFmpeg 解码库以及可选的虚拟显示驱动包。"

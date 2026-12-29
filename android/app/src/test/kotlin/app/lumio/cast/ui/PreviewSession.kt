@@ -78,11 +78,18 @@ internal class PreviewSessionUi(
     override var notice: String? = null
     override val cursorVisible: Boolean = false
     override val cursorBitmap: ImageBitmap? = null
+    override val cursorHotX: Int = 0
+    override val cursorHotY: Int = 0
+    override val pointerHidden: Boolean = false
     override val pointerU: Float = 0.5f
+    /** What the controls have sent last. */
+    var pad: PadState = PadState()
     override val pointerV: Float = 0.5f
     override var showStats: Boolean = false
     override val smooth: Boolean = dark
     override val audioOn: Boolean = true
+    override var bitrateNow: Int = 0
+    override var fpsNow: Int = 60
     override var runningMacroId: Int? = null
         private set
     override fun setSurface(surface: Surface?) = Unit
@@ -100,8 +107,8 @@ internal class PreviewSessionUi(
         val current = stateFlow.value
         if (current.controlling && current.caps.lockOnEnd) stateFlow.value = current.copy(lockOnEnd = on)
     }
-    override fun setBitrate(kbps: Int) = Unit
-    override fun setFps(fps: Int) = Unit
+    override fun setBitrate(kbps: Int) { bitrateNow = kbps }
+    override fun setFps(fps: Int) { fpsNow = fps }
     override fun setStats(on: Boolean) { showStats = on }
     override fun toggleFill() { viewport = viewport.copy(fill = !viewport.fill, zoom = 1f, panX = 0f, panY = 0f).bounded() }
     override fun resetZoom() { viewport = viewport.copy(zoom = 1f, panX = 0f, panY = 0f).bounded() }
@@ -119,7 +126,7 @@ internal class PreviewSessionUi(
         runningMacroId = if (runningMacroId == control.id) null else control.id
     }
     override fun sendText(text: String) = Unit
-    override fun sendPad(state: PadState) = Unit
+    override fun sendPad(state: PadState) { pad = state }
     override fun statsLine(s: SessionStats): String = "${s.fps.toInt()} fps · ${"%.1f".format(s.mbps)} Mbps · ${s.totalMs} ms"
 
     companion object {

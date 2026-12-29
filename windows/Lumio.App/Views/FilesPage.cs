@@ -45,7 +45,7 @@ public sealed partial class FilesPage : UserControl, IPage
             Child = Ui.Column(4, Ui.Text("发送给", "Text15Strong"), _targetHint, _targets),
         };
         _targets.Margin = new Thickness(0, 12, 0, 0);
-        _empty = Ui.Column(4, Ui.Text("还没有传过文件", "Text15Strong"), Ui.Text($"收到的文件放在 {hub.DownloadFolder}，可以在设置里换地方。", "Text13Soft", TextWrapping.Wrap));
+        _empty = Ui.Column(4, Ui.Text("还没有传过文件", "Text15Strong"), _folderHint);
         _empty.Margin = new Thickness(0, 28, 0, 0);
 
         Content = new ScrollViewer
@@ -61,8 +61,11 @@ public sealed partial class FilesPage : UserControl, IPage
 
     public void Shown() => ShowTargets();
 
+    private readonly TextBlock _folderHint = Ui.Text("", "Text13Soft", TextWrapping.Wrap);
+
     private void ShowTargets()
     {
+        _folderHint.Text = $"收到的文件放在 {_hub.DownloadFolder}，可以在设置里换地方。";
         var ready = _hub.Node.Devices.Where(d => d is { Online: true, Trusted: true }).ToList();
         _targets.Children.Clear();
         foreach (var d in ready) _targets.Children.Add(new TargetTile(_hub, _window, d));
@@ -80,7 +83,7 @@ public sealed partial class FilesPage : UserControl, IPage
         foreach (var old in _rows.Values) old.Detach();
         _rows.Clear();
         _list.Children.Clear();
-        var live = _hub.Transfers.Where(t => t.Live || t.State == TransferState.Failed).ToList();
+        var live = _hub.Transfers.Where(t => t.Live).ToList();
         void Group(string name, IReadOnlyList<Transfer> items)
         {
             if (items.Count == 0) return;
@@ -250,7 +253,7 @@ public sealed partial class TransferRow : UserControl
         _percent.Text = $"{_t.Part * 100:0}%";
         _bar.Part = _t.Part;
         AutomationProperties.SetName(this, $"{_t.Name}，{_note.Text}{(live ? $"，{_t.Part * 100:0}%" : "")}");
-        int group = live || _t.State == TransferState.Failed ? 0 : 1;
+        int group = live ? 0 : 1;
         if (_shown != _t.State) { _shown = _t.State; Buttons(); }
         if (_group != group && _group >= 0) { _group = group; Regroup?.Invoke(); }
         _group = group;

@@ -18,6 +18,8 @@ public partial class App : Application
     private CornerWindow? _badge;
     private LiveBadge? _badgeView;
     private CornerWindow? _pairing;
+    private readonly BadgeRule _badgeRule = new();
+    private DispatcherTimer? _badgeTimer;
     private bool _quitting;
 
     public App() : this(Path.GetTempPath()) { }
@@ -57,10 +59,17 @@ public partial class App : Application
         _hub.SessionsChanged += UpdateTip;
         _hub.PairingRequested += OnPairing;
         _hub.SettingsChanged += ApplyStartup;
+        _hub.SettingsChanged += UpdateBadge;
         if (Program.Instance is { } instance)
         {
             instance.Called += a => _hub.Ui(() => Handle(Options.Parse(a)));
             instance.Listen();
+        }
+        Updater.Exit = () => _hub.Ui(Quit);
+        if (o.Updated is { } updated)
+        {
+            _hub.Ui(() => _hub.Say(updated ? $"已更新到 {Diagnostics.Version}" : "更新没有完成，仍在使用原来的版本", updated ? NoticeKind.Info : NoticeKind.Warning));
+            Task.Delay(8000).ContinueWith(_ => UpdateFinisher.Clean(updated)).Watch("clean after update");
         }
         if (!o.Minimized) _main.Activate();
         _hub.Do("启动失败", _hub.Node.StartAsync);
@@ -73,6 +82,8 @@ public partial class App : Application
     {
         if (_main == null) return;
         if (!o.Minimized) _main.OpenFromTray();
+        // An update that gave up while this copy was running.
+        if (o.Updated == false) _hub!.Say("更新没有完成，仍在使用原来的版本", NoticeKind.Warning);
         if (o.Theme is "light" or "dark" or "system") { _hub!.Settings.Theme = o.Theme; _hub.SaveSettings(); }
         if (o.Page != null) _main.Go(o.Page);
         if (o.Size is { } s) _main.Chrome.SizeTo(s.W, s.H);
@@ -123,18 +134,30 @@ public partial class App : Application
     {
         if (_quitting) return;
         var h = _hub!.Node.Host;
-        bool wanted = h.Phase == HostPhase.Active && !_main!.OnScreen;
+        bool keep = _hub.Store.Value.KeepBadge;
+        bool wanted = _badgeRule.Wanted(h.Phase == HostPhase.Active ? h.ViewerName ?? "" : null, _main!.OnScreen, keep, System.Diagnostics.Stopwatch.GetElapsedTime(Program.StartTicks), h.Viewers);
+        string who = (h.ViewerName ?? "其他设备") + (h.Viewers > 1 ? $" 等 {h.Viewers} 台设备" : "");
+        if (wanted && !keep)
+        {
+            _badgeTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _badgeTimer.Tick -= OnBadgeTick;
+            _badgeTimer.Tick += OnBadgeTick;
+            _badgeTimer.Start();
+        }
+        else _badgeTimer?.Stop();
         if (wanted && _badge == null)
         {
-            _badgeView = new LiveBadge(_hub.Node.DisconnectViewer) { Viewer = h.ViewerName ?? "其他设备" };
-            _badge = new CornerWindow(_hub, _badgeView, 300, 64, "流光 远程控制提示");
+            _badgeView = new LiveBadge(_hub.Node.DisconnectViewer, () => { _badgeRule.Dismiss(); UpdateBadge(); }) { Viewer = who };
+            _badge = new CornerWindow(_hub, _badgeView, 332, 64, "流光 远程控制提示");
             // Local people must see it, the remote picture does not need it.
             Native.SetWindowDisplayAffinity(_badge.Chrome.Hwnd, 0x11);
             _badge.ShowQuietly();
         }
         else if (!wanted && _badge != null) { _badge.Close(); _badge = null; _badgeView = null; }
-        else if (_badgeView != null) _badgeView.Viewer = h.ViewerName ?? "其他设备";
+        else if (_badgeView != null) _badgeView.Viewer = who;
     }
+
+    private void OnBadgeTick(object? sender, object e) => UpdateBadge();
 
     private void OnPairing(PairingRequest request)
     {

@@ -22,7 +22,7 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $realData = Join-Path $env:LOCALAPPDATA 'Lumio'
 
 $props = Get-Content (Join-Path $root 'windows\Directory.Build.props') -Raw -Encoding UTF8
-$version = '1.1.1'
+$version = '1.2.0'
 if ($props -match '<Version>([^<]+)</Version>') { $version = $Matches[1].Trim() }
 $setup = Join-Path $root "dist\Lumio-$version-win-x64-setup.exe"
 $payloadDir = Join-Path $root 'dist\win-x64'
@@ -179,6 +179,73 @@ try {
         if ($script:fakePid) { Stop-Process -Id $script:fakePid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; $script:fakePid = 0; $fake = $null }
         Remove-Item -LiteralPath (Join-Path $installDir 'in-use-sentinel.txt') -Force
         Assert (-not (Task-List 'Lumio.exe')) 'the test fake process has ended'
+    }
+
+    Section 'update started by Lumio itself: waits for the end of the app, installs, opens the new version' {
+        # The app is started with a data folder of its own, so nothing of the person at this computer is touched.
+        $env:LUMIO_DATA_DIR = Join-Path $testRoot 'fake-run\data'
+        $fakeDir = Join-Path $testRoot 'fake-run'
+        $fake = Start-Process -FilePath (Join-Path $fakeDir 'Lumio.exe') -ArgumentList @('-n', '5', '127.0.0.1') -WindowStyle Hidden -PassThru
+        $script:fakePid = $fake.Id
+        Remove-Item -LiteralPath $desktopLnk -Force
+        $stale = Join-Path $installDir 'stale-from-old-version.dll'
+        Set-Content -LiteralPath $stale -Value 'old' -Encoding ASCII
+        $p = Start-Process -FilePath $setup -ArgumentList @('/S', '/UPDATE') -PassThru
+        # -Wait would also wait for the app that setup opens.
+        $null = $p.Handle; $p.WaitForExit()
+        Assert ($p.ExitCode -eq 0) "self update: setup exit code $($p.ExitCode) (expected 0)"
+        Assert ($fake.HasExited) 'self update: setup waited until the app had ended'
+        $script:fakePid = 0
+        Assert (-not (Test-Path $stale)) 'self update: the old version was replaced'
+        Assert (-not (Test-Path $desktopLnk)) 'self update: a deleted desktop shortcut does not come back'
+        $exe = Join-Path $installDir 'Lumio.exe'
+        $new = $null
+        for ($i = 0; $i -lt 50 -and -not $new; $i++) { Start-Sleep -Milliseconds 200; $new = Get-CimInstance Win32_Process -Filter "Name='Lumio.exe'" | Where-Object { $_.ExecutablePath -eq $exe } }
+        Assert ([bool]$new -and "$($new.CommandLine)" -match '--updated') 'self update: the new version was opened'
+        foreach ($n in @($new)) { if ($n) { Stop-Process -Id $n.ProcessId -Force -ErrorAction SilentlyContinue } }
+        Start-Sleep -Milliseconds 800
+        Remove-Item Env:LUMIO_DATA_DIR
+        Invoke-Setup $testRoot 0 'after the self update'
+        Assert (Test-Path $desktopLnk) 'an ordinary installation makes the desktop shortcut again'
+    }
+
+    Section 'an update that cannot be done opens the old version again' {
+        $env:LUMIO_DATA_DIR = Join-Path $testRoot 'fake-run\data'
+        $who = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & icacls.exe $installDir /deny "${who}:(OI)(CI)(WD,AD,DE,DC)" /Q | Out-Null
+        try {
+            $p = Start-Process -FilePath $setup -ArgumentList @('/S', '/UPDATE') -PassThru
+            $null = $p.Handle; $p.WaitForExit()
+            Assert ($p.ExitCode -eq 2) "refused update: setup exit code $($p.ExitCode) (expected 2)"
+            $exe = Join-Path $installDir 'Lumio.exe'
+            Assert (Test-Path $exe) 'refused update: the old version is still there'
+            $old = $null
+            for ($i = 0; $i -lt 50 -and -not $old; $i++) { Start-Sleep -Milliseconds 200; $old = Get-CimInstance Win32_Process -Filter "Name='Lumio.exe'" | Where-Object { $_.ExecutablePath -eq $exe } }
+            Assert ([bool]$old -and "$($old.CommandLine)" -match '--update-failed') 'refused update: the old version was opened and told about it'
+            foreach ($n in @($old)) { if ($n) { Stop-Process -Id $n.ProcessId -Force -ErrorAction SilentlyContinue } }
+            Start-Sleep -Milliseconds 800
+        }
+        finally {
+            & icacls.exe $installDir /remove:d $who /T /Q | Out-Null
+            Remove-Item Env:LUMIO_DATA_DIR
+        }
+    }
+
+    Section 'an installation that was interrupted can be repeated' {
+        $p = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$testRoot") -PassThru
+        $null = $p.Handle
+        $mark = Join-Path $installDir '.lumio-install'
+        # The old files go first, the marker comes back before the new files do.
+        while (-not $p.HasExited -and (Test-Path (Join-Path $installDir 'Uninstall.exe'))) { Start-Sleep -Milliseconds 20 }
+        while (-not $p.HasExited -and -not (Test-Path $mark)) { Start-Sleep -Milliseconds 20 }
+        Start-Sleep -Milliseconds 300
+        if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
+        Start-Sleep -Milliseconds 500
+        $left = Get-FileCount $installDir
+        Assert ((Test-Path $mark) -and $left -lt $payloadCount) "interrupted: only $left of $payloadCount files, and the folder is known as Lumio's own"
+        Invoke-Setup $testRoot 0 'repeated after an interruption'
+        Test-Installed 'repeated after an interruption'
+        Assert ((Get-FileCount $installDir) -eq ($payloadCount + 2)) 'repeated after an interruption: complete'
     }
 
     Section 'setup picks the Lumio subfolder and refuses an unwritable folder' {

@@ -1,5 +1,12 @@
 package app.lumio.cast
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import app.lumio.core.WakeOnLan
+import android.widget.Toast
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -57,7 +64,9 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
     val node: LumioNode = LumioNode(folder, RuntimeConfig(settings), source, MediaFileStore(app))
     private var multicast: WifiManager.MulticastLock? = null
     private val lastNotify = HashMap<String, Long>()
+    private val lastDone = HashMap<String, Long>()
     private val terminalNotified = HashSet<String>()
+    private val shownTransfers = HashSet<String>()
     @Volatile private var started = false
 
     /** A trusted device asked to watch; the UI asks once for fresh capture consent. */
@@ -70,6 +79,12 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
     val requestedTab = MutableStateFlow<String?>(null)
     /** True while the active session is shown in a system picture-in-picture window. */
     var inPip by mutableStateOf(false)
+    /** True while the person can see the app. */
+    @Volatile var inFront = false
+    /** Fingerprint of the sleeping device that is being woken for a session. */
+    val waking = MutableStateFlow<String?>(null)
+    private var wakeJob: Job? = null
+    val updater = Updater(app, scope)
     /** The one active outgoing session, if any. */
     var viewer by mutableStateOf<ViewerController?>(null)
         private set
@@ -83,7 +98,15 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
                 setReferenceCounted(false); acquire()
             }
         } catch (_: Exception) {}
-        node.onCastWanted = { name -> pendingCastRequest.value = name }
+        node.onCastWanted = { name ->
+            pendingCastRequest.value = name
+            // The small picture-in-picture window takes no touches.
+            if (!inFront || inPip) NotificationHelper.castRequest(app, name)
+        }
+        node.onCastSettled = { next ->
+            if (next == null) { pendingCastRequest.value = null; NotificationHelper.cancelCastRequest(app) }
+            else if (pendingCastRequest.value != null) pendingCastRequest.value = next
+        }
         try { node.start() } catch (_: Exception) {}
         try { node.startDiscovery() } catch (_: Exception) {}
         scope.launch {
@@ -113,17 +136,27 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
         val now = System.currentTimeMillis()
         val alive = list.map { it.key }.toSet()
         terminalNotified.retainAll(alive)
+        (shownTransfers - alive).forEach { NotificationHelper.cancelTransfer(app, it) }
+        shownTransfers.retainAll(alive)
         lastNotify.keys.retainAll(alive)
+        lastDone.keys.retainAll(alive)
         for (t in list) {
             if (t.finished || t.error != null) {
                 if (terminalNotified.add(t.key)) {
-                    if (t.error != null) NotificationHelper.transferFailed(app, t) else NotificationHelper.transferFinished(app, t)
+                    shownTransfers += t.key
+                    lastDone.remove(t.key)
+                    NotificationHelper.showTransfer(app, t)
                 }
             } else {
+                // The same file may be sent once more.
+                terminalNotified.remove(t.key)
                 val last = lastNotify[t.key] ?: 0L
-                if (now - last >= 250) {
+                // A file that still waits for its turn, or stands still, has nothing new to say.
+                if (t.done > 0 && t.done != lastDone[t.key] && now - last >= 500) {
+                    shownTransfers += t.key
                     lastNotify[t.key] = now
-                    NotificationHelper.transferProgress(app, t)
+                    lastDone[t.key] = t.done
+                    NotificationHelper.showTransfer(app, t)
                 }
             }
         }
@@ -151,7 +184,6 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
         if (files.isEmpty()) return false
         if (!device.trusted) { fileNotice.value = "先连接 ${device.name} 完成配对，才能给它发送文件"; return false }
         if (!device.online) { fileNotice.value = "${device.name} 现在不在线"; return false }
-        if (!settings.values.value.allowFiles) { fileNotice.value = "已在设置中关闭文件接收；请先允许文件"; return false }
         pendingSendFiles.value = emptyList()
         return try {
             node.sendFiles(device, files)
@@ -201,6 +233,27 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
         )
     }
 
+    fun canWake(device: RemoteDevice): Boolean =
+        settings.values.value.wakeOnConnect && device.trusted && !device.online && WakeOnLan.parse(device.mac) != null
+
+    /** Wakes a device that is asleep and connects as soon as it shows itself on the network. */
+    fun wakeAndConnect(device: RemoteDevice) {
+        if (viewer != null || waking.value == device.fingerprint || !canWake(device)) return
+        wakeJob?.cancel()
+        waking.value = device.fingerprint
+        wakeJob = scope.launch {
+            val awake = withTimeoutOrNull(WAKE_WAIT_MS) {
+                val calls = launch { while (true) { node.wake(device); delay(8_000) } }
+                val found = node.devices.map { list -> list.firstOrNull { it.fingerprint == device.fingerprint && it.online && it.acceptsSessions } }.filterNotNull().first()
+                calls.cancel()
+                found
+            }
+            waking.value = null
+            if (awake == null) Toast.makeText(app, "没有叫醒 ${device.name}，请确认它开启了网络唤醒", Toast.LENGTH_LONG).show()
+            else if (inFront) connect(awake)
+        }
+    }
+
     /** Opens one viewer session. If a previous session has ended it is released first. */
     fun connect(device: RemoteDevice, role: ViewerRole = ViewerRole.CONTROL) {
         if (viewer != null) return
@@ -228,4 +281,6 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
     }
 
     fun accessibilityEnabled(): Boolean = LumioAccessibilityService.isEnabled(app)
+
+    private companion object { const val WAKE_WAIT_MS = 90_000L }
 }

@@ -202,7 +202,7 @@ most 20 ms). Kinds marked C are continuous: newest wins, not repeated, no id.
 | 4 wheel | `u32 id`,`i16 vertical`,`i16 horizontal` (120 = one notch) |
 | 5 key | `u32 id`,`u16 windowsVirtualKey`,`u16 scanCode` (0 = derive; bit 15 = extended),`u8 down` |
 | 6 touch | `u32 id`,`u8 pointer`,`u8 phase` (0 down, 1 move, 2 up, 3 cancel),`u16 x`,`u16 y`,`u16 pressure` |
-| 7 C gamepad | `u8 pad`,`u16 buttons` (XInput bits),`u8 lt`,`u8 rt`,`i16 lx`,`i16 ly`,`i16 rx`,`i16 ry` |
+| 7 C gamepad | `u8 pad`,`u16 buttons` (XInput bits),`u8 lt`,`u8 rt`,`i16 lx`,`i16 ly`,`i16 rx`,`i16 ry` (up and right are positive) |
 | 8 system | `u32 id`,`u8 action` (1 back, 2 home, 3 recents, 4 notifications, 5 lock) for a phone host |
 | 9 release all | `u32 id` |
 
@@ -238,8 +238,12 @@ The host announces support in `caps`: `watch`, `viewOnly`, `muteHost`, `lockOnEn
   watcher that cannot keep up loses pictures and never slows the others down. When the controlling viewer leaves,
   the watchers stay with the format they have, and the session of the host ends with the last viewer.
   Every kind of input, `clip`, `power`, `privacy`, `set` (except `audio`) from a watcher is ignored by the host.
+- `set.cursorInPicture` (bool): the host paints its pointer into the picture instead of sending `cursor`; for viewers
+  that send relative motion only.
 - `set.viewOnly` (bool): the host ignores every input and clipboard message of this viewer until it is false
   again, and releases everything held at the moment it becomes true.
 - `set.muteHost` (bool): the speakers of the host are silent while the stream keeps its sound. Undone at the end.
 - `set.lockOnEnd` (bool): the host locks itself when this session ends for any reason, if power actions are allowed.
+- Host to a viewer, after `start`: `waiting` `{message}` when a person has to agree to the cast first. `started` or
+  `failed` follows within 60 seconds. A viewer that does not know it simply waits.
 - Host to viewers: `viewers` `{count, controlling}` when the number changes.

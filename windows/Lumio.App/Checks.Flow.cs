@@ -91,6 +91,13 @@ internal sealed partial class Checks
                 await Task.Delay(70);
             }
             Ok(view.Dock.OpenPanel == null, "dock panel closes again");
+            view.Dock.Open("sound"); await Task.Delay(260);
+            bool used = view.Surface.Pressing!();
+            await Task.Delay(260);
+            Ok(used && view.Dock.OpenPanel == null && !view.Dock.Shown, $"a press on the picture closes the panel and the dock and is used up (used={used}, panel={view.Dock.OpenPanel ?? "none"}, dock={view.Dock.Shown})");
+            view.Dock.Peek(); await Task.Delay(120);
+            Ok(view.Dock.Shown && !view.Surface.Pressing!() && !view.Dock.Shown, "with only the dock in view the press goes to the other side and the dock goes away");
+            Ok(!view.Surface.Pressing!(), "without a menu every press goes to the other side");
 
             view.ToggleStats();
             await Task.Delay(260);
@@ -185,6 +192,7 @@ internal sealed partial class Checks
             ("接收文件", () => _hub.Settings.AllowFiles, v => _hub.Settings.AllowFiles = v),
             ("允许锁定、重启和关机", () => _hub.Settings.AllowPower, v => _hub.Settings.AllowPower = v),
             ("传送声音", () => _hub.Settings.ShareAudio, v => _hub.Settings.ShareAudio = v),
+            ("一直显示连接提示", () => _hub.Store.Value.KeepBadge, v => _hub.Store.Value.KeepBadge = v),
             ("全屏时接管系统快捷键", () => _hub.Settings.CaptureSystemKeys, v => _hub.Settings.CaptureSystemKeys = v),
             ("显示性能信息", () => _hub.Settings.ShowStats, v => _hub.Settings.ShowStats = v),
         };
@@ -210,6 +218,21 @@ internal sealed partial class Checks
             }
         }
         Ok(toggled == cases.Length, $"toggled {toggled}/{cases.Length} settings switches");
+
+        // The notice in the corner: when it shows and when it stays away.
+        TimeSpan At(double s) => TimeSpan.FromSeconds(s);
+        var rule = new BadgeRule();
+        Ok(!rule.Wanted(null, false, true, At(0)) && rule.Wanted("甲", false, true, At(1)) && rule.Wanted("甲", false, true, At(900)), "notice: stays as long as the viewer by default");
+        Ok(!rule.Wanted("甲", true, true, At(901)) && rule.Wanted("甲", false, true, At(902)), "notice: not while the main window is in view");
+        rule.Dismiss();
+        Ok(!rule.Wanted("甲", false, true, At(903)) && rule.Wanted("乙", false, true, At(904)), "notice: put away until somebody else connects");
+        Ok(!rule.Wanted(null, false, true, At(905)) && rule.Wanted("乙", false, false, At(910)) && rule.Wanted("乙", false, false, At(915)) && !rule.Wanted("乙", false, false, At(917)), "notice: goes away by itself after a few seconds when that is wanted");
+        Ok(!rule.Wanted("乙", false, false, At(990)) && !rule.Wanted(null, false, false, At(991)) && rule.Wanted("乙", false, false, At(992)), "notice: and comes back with the next connection");
+        Ok(!rule.Wanted("乙", false, false, At(999)) && rule.Wanted("乙", false, true, At(1000)), "notice: turning the switch on again brings it back at once");
+        rule.Dismiss();
+        Ok(!rule.Wanted("乙", false, true, At(1001)) && rule.Wanted("乙", false, true, At(1002), 2), "notice: comes back when somebody else joins to watch");
+        rule.Dismiss();
+        Ok(!rule.Wanted("乙", false, true, At(1003), 2) && !rule.Wanted("乙", false, true, At(1004), 1), "notice: but not when one of them leaves");
 
         async Task PickAsync(string group, string label, Func<string> get, string expected, string restoreLabel, string restoreValue)
         {
@@ -338,10 +361,22 @@ internal sealed partial class Checks
             Ok(_hub.Store.Value.Shortcuts.GetValueOrDefault("mute") == "Ctrl+Alt+Shift+M", "custom shortcut is persisted in ui state");
         }
 
+        if (muteBox != null && aside != null)
+        {
+            muteBox.Focus(FocusState.Programmatic); await Task.Delay(80);
+            muteBox.Text = Shortcuts.Reserved;
+            aside.Focus(FocusState.Programmatic); await Task.Delay(180);
+            Ok(Shortcuts.Current(_hub.Store.Value.Shortcuts)["mute"] == "Ctrl+Alt+Shift+M", $"{Shortcuts.Reserved} stays reserved for the privacy screen of this computer");
+        }
+
         // ---- a shortcut held by another program is named in its row, once, and is not a popup
         using (var hold = new HotkeyHold(Shortcuts.ModCtrl | Shortcuts.ModAlt, (uint)'B'))
         {
             Ok(hold.Held, "a separate program can hold Ctrl+Alt+B");
+            Shortcuts.Own.Add("Ctrl+Alt+B");
+            Ok(Shortcuts.IsFree("Ctrl+Alt+B"), "a shortcut that Lumio holds itself does not count as taken");
+            Shortcuts.Own.Remove("Ctrl+Alt+B");
+            Ok(!Shortcuts.IsFree("Ctrl+Alt+B"), "one of another program does");
             _hub.SaveSettings();
             await Task.Delay(150);
             Ok(HasText(_main.View, "现在是 Ctrl+Alt+B，被其他程序占用"), "settings row names the shortcut another program holds");
@@ -356,50 +391,65 @@ internal sealed partial class Checks
         Ok(localChoice != null, "resolution choice 跟随本机 is offered in settings");
         if (localChoice != null) { localChoice.IsChecked = true; await Task.Delay(120); Ok(_hub.Settings.Resolution == "local", $"选择 跟随本机 stores resolution={_hub.Settings.Resolution}"); }
 
-        // ---- update feed: empty copy, version, SHA-256, download, silent switch
+        // ---- update: what GitHub answers, check, download, checksum, replacing the files, going back when that fails
         string updateDir = Path.Combine(_hub.Store.Folder, "update-flow");
         Directory.CreateDirectory(updateDir);
         Environment.SetEnvironmentVariable("LUMIO_UPDATE_DIR", updateDir);
+        string Asset(string name, string digest, string host = "github.com") => $"{{\"name\":\"{name}\",\"size\":5,\"digest\":\"{digest}\",\"browser_download_url\":\"https://{host}/x/{name}\"}}";
+        string Release(params string[] assets) => $"{{\"tag_name\":\"v9.8.7\",\"body\":\"x\",\"assets\":[{string.Join(",", assets)}]}}";
+        string good = "sha256:" + new string('a', 64);
+        var both = Release(Asset("Lumio-9.8.7-android.apk", good), Asset("Lumio-9.8.7-win-x64-setup.exe", good), Asset("Lumio-9.8.7-win-x64.zip", good));
+        Ok(Updater.ParseRelease(both, "-win-x64.zip") is { Version: "9.8.7", Size: 5 } z && z.Url.EndsWith(".zip") && Updater.ParseRelease(both, "-win-x64-setup.exe")!.Url.EndsWith("setup.exe"), "update: takes the package for this kind of installation");
+        Ok(Updater.ParseRelease(Release(Asset("Lumio-9.8.7-win-x64.zip", "")), "-win-x64.zip") == null && Updater.ParseRelease(Release(Asset("Lumio-9.8.7-win-x64.zip", good, "example.com")), "-win-x64.zip") == null, "update: a package without checksum or from another place is not offered");
+        Ok(Updater.IsNewer("1.10.0", "1.9.9") && !Updater.IsNewer("1.1.1", "1.1.1+abc") && !Updater.IsNewer("v1.0.0", "1.1.0"), "update: versions compare by number");
+
         string fake = Path.Combine(updateDir, "fake-setup.cmd");
         File.WriteAllText(fake, "@echo off\r\necho %* > \"%~dp0install-args.txt\"\r\n");
         string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(fake))).ToLowerInvariant();
         string feedPath = Path.Combine(updateDir, "feed.json");
         File.WriteAllText(feedPath, $"{{\"version\":\"99.0.0\",\"url\":\"fake-setup.cmd\",\"sha256\":\"{sha}\"}}");
-        var feedBox = Tree(_main.View).OfType<TextBox>().FirstOrDefault(b => AutomationProperties.GetName(b) == "更新地址");
-        Ok(feedBox != null, "update feed box present on settings page");
-        Ok(HasText(_main.View, "还没有设置更新地址"), "empty update feed says no update source is set");
-        if (feedBox != null)
+        _hub.Store.Value.UpdateFeed = feedPath;
+        Ok(HasText(_main.View, $"现在是 {Diagnostics.Version}"), "the update row names the version and says that it only asks when told to");
+        var updateButton = Tree(_main.View).OfType<Button>().FirstOrDefault(b => AutomationProperties.GetName(b) == "检查更新");
+        Ok(updateButton != null, "check-update button present");
+        if (updateButton != null)
         {
-            feedBox.Focus(FocusState.Programmatic); await Task.Delay(80);
-            feedBox.Text = feedPath;
-            aside?.Focus(FocusState.Programmatic); await Task.Delay(220);
-            Ok(_hub.Store.Value.UpdateFeed == feedPath, "update feed address saved from the box");
-            Ok(await Eventually(() => HasText(_main.View, "还没有检查过这个更新源"), 1500), "feed set but not checked yet shows its own status");
-            var updateButton = Tree(_main.View).OfType<Button>().FirstOrDefault(b => AutomationProperties.GetName(b) == "检查更新");
-            Ok(updateButton != null, "check-update button present");
-            if (updateButton != null)
+            new ButtonAutomationPeer(updateButton).Invoke();
+            bool found = await Eventually(() => HasText(_main.View, "有新版本 99.0.0"), 6000);
+            Ok(found && AutomationProperties.GetName(updateButton) == "下载并更新", "update check offers version 99.0.0");
+            if (found)
             {
                 new ButtonAutomationPeer(updateButton).Invoke();
-                bool found = await Eventually(() => HasText(_main.View, "可以更新到 99.0.0") && HasText(_main.View, sha), 6000);
-                Ok(found, "update check shows version 99.0.0 and its full SHA-256");
-                if (found)
-                {
-                    new ButtonAutomationPeer(updateButton).Invoke();
-                    string marker = Path.Combine(updateDir, "install-args.txt");
-                    bool ran = await Eventually(() => File.Exists(marker), 8000);
-                    if (ran) await Task.Delay(150);
-                    string args = ran ? (File.ReadAllText(marker).Trim()) : "";
-                    Ok(ran && args.Contains("/S"), $"verified installer was downloaded and started with /S (arguments '{args}')");
-                    Ok(Directory.GetFiles(updateDir, "Lumio-setup-*").Length == 1, "verified download keeps one installer named after its version");
-                }
+                string marker = Path.Combine(updateDir, "install-args.txt");
+                bool ran = await Eventually(() => File.Exists(marker), 8000);
+                if (ran) await Task.Delay(150);
+                string args = ran ? File.ReadAllText(marker).Trim() : "";
+                Ok(ran && args.Contains("/S") && args.Contains("/UPDATE"), $"verified installer was downloaded and started (arguments '{args}')");
             }
-            var bad = await Updater.DownloadAsync(new UpdateInfo("99.0.0", new string('0', 64), new Uri(fake).AbsoluteUri), updateDir);
-            Ok(bad.Path == null && bad.Error != null, $"installer with a wrong SHA-256 is refused: {bad.Error}");
-            feedBox.Focus(FocusState.Programmatic); await Task.Delay(80);
-            feedBox.Text = "";
-            aside?.Focus(FocusState.Programmatic); await Task.Delay(250);
-            Ok(_hub.Store.Value.UpdateFeed == "" && HasText(_main.View, "还没有设置更新地址"), "clearing the update feed returns to the no-source row");
+            File.WriteAllText(feedPath, $"{{\"version\":\"{Diagnostics.Version}\",\"url\":\"fake-setup.cmd\",\"sha256\":\"{sha}\"}}");
+            await Eventually(() => updateButton.IsEnabled, 3000);
+            new ButtonAutomationPeer(updateButton).Invoke();
+            Ok(await Eventually(() => HasText(_main.View, "已经是最新版本"), 6000), "the same version is not offered again");
         }
+        var bad = await Updater.DownloadAsync(new UpdateInfo("99.0.0", new string('0', 64), new Uri(fake).AbsoluteUri), updateDir);
+        Ok(bad.Path == null && bad.Error != null, $"installer with a wrong SHA-256 is refused: {bad.Error}");
+        _hub.Store.Value.UpdateFeed = "";
+
+        string app = Path.Combine(updateDir, "app"), fresh = UpdateFinisher.Staging(app);
+        void Put(string root, string name, string text) { string f = Path.Combine(root, name); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, text); }
+        string Get(string name) => File.Exists(Path.Combine(app, name)) ? File.ReadAllText(Path.Combine(app, name)) : "none";
+        Put(app, "Lumio.exe", "old"); Put(app, "sub\\a.dll", "old"); Put(app, "mine.txt", "mine");
+        Put(fresh, "Lumio.exe", "new"); Put(fresh, "sub\\a.dll", "new"); Put(fresh, "sub\\b.dll", "new");
+        using (File.Open(Path.Combine(app, "sub\\a.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            string error = await Task.Run(() => UpdateFinisher.Replace(fresh, app));
+            Ok(error != "" && Get("Lumio.exe") == "old" && Get("sub\\b.dll") == "none", $"update: a file that is in use brings everything back ({error})");
+        }
+        Ok(UpdateFinisher.Replace(fresh, app) == "" && Get("Lumio.exe") == "new" && Get("sub\\a.dll") == "new" && Get("sub\\b.dll") == "new" && Get("mine.txt") == "mine", "update: all files replaced, foreign files stay");
+        Ok(Directory.GetDirectories(app, ".lumio-before*").Length == 0 && !Directory.Exists(Path.Combine(app, ".lumio-next")), "update: nothing is left over");
+        Put(app, ".lumio-before-1\\adb.exe", "runs");
+        using (File.Open(Path.Combine(app, ".lumio-before-1\\adb.exe"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Ok(UpdateFinisher.Replace(fresh, app) == "", "update: a backup that is still in use does not stop the next update");
 
         // ---- a second session: hotkeys, small window, new controls, extras
         _main.Go("devices");
@@ -592,6 +642,27 @@ internal sealed partial class Checks
         _main.FirePrivacyHotkey(); await Task.Delay(100);
         Ok(!HostPrivacy.On, "Ctrl+Alt+P on the host ends the privacy screen");
 
+        // a session that starts again keeps the privacy screen that was asked for
+        controller.SetPrivacy(true); await Task.Delay(100);
+        HostPrivacy.Set(false);
+        controller.RestartAsync(new FrameworkSize(1280, 720)).Watch("privacy again");
+        Ok(await Eventually(() => HostPrivacy.On, 8000) && controller.Privacy, "a restarted session asks for the privacy screen again");
+        controller.SetPrivacy(false); await Task.Delay(100);
+        await Eventually(() => controller.Phase == SessionPhase.Streaming, 6000);
+
+        // keys that are power actions need the permission for them
+        bool Named(string name) => Tree(view.Dock).OfType<Button>().Any(b => Tree(b).OfType<TextBlock>().Any(t => t.Text == name));
+        if (controller.Session is DemoSession powers)
+        {
+            view.Dock.Open("keys"); await Task.Delay(300);
+            Ok(Named("任务管理器") && Named("锁定") && Named("显示桌面"), "keys panel offers task manager and lock when power actions are allowed");
+            view.Dock.ClosePanel(); await Task.Delay(120);
+            powers.Caps = powers.Caps with { Power = false };
+            view.Dock.Open("keys"); await Task.Delay(300);
+            Ok(!Named("任务管理器") && !Named("锁定") && Named("显示桌面"), "and leaves them out when they are not");
+            view.Dock.ClosePanel(); await Task.Delay(120);
+        }
+
         // boss key hides and restores this session window
         view.FireShortcut("boss"); await Task.Delay(150);
         Ok(!view.Chrome.App.IsVisible, "boss key hides the session window");
@@ -603,6 +674,57 @@ internal sealed partial class Checks
         bool closed = await Eventually(() => _main.Session == null, 5000);
         Ok(closed, "断开连接 shortcut ends the session and returns to the devices page");
         if (closed) await Task.WhenAny(_main.Closing, Task.Delay(5000));
+
+        // into a window of its own, straight from full screen
+        _main.Connect("LM-DEM0-4K7Q", StreamMode.Mirror, _main.Devices.ScreenOf("LM-DEM0-4K7Q"));
+        if (_main.Session is { } wide)
+        {
+            wide.KeepSize = true;
+            await Eventually(() => wide.Controller.Phase == SessionPhase.Streaming, 8000);
+            await Task.Delay(300);
+            wide.FireShortcut("fullscreen");
+            await Eventually(() => wide.Chrome.FullScreen, 2500);
+            var moved = wide.Controller;
+            wide.RequestPopOut();
+            Ok(await Eventually(() => SessionWindow.Find(moved) != null && _main.Session == null, 4000) && !_main.Chrome.FullScreen, "a session moves from full screen into a window of its own");
+            await Task.Delay(400);
+            var own = SessionWindow.Find(moved);
+            own?.Chrome.App.MoveAndResize(new(40, 40, 900, 600));
+            _main.AppWindow.Hide();
+            _hub.Say("文件已收到"); await Task.Delay(150);
+            Ok(SessionWindow.Nearest(false)?.Message == "文件已收到", $"news shows in the session window when the main window is away ({SessionWindow.Nearest(false)?.Message})");
+            _main.Activate();
+            if (own != null) Native.PostMessage(own.Chrome.Hwnd, 0x0010, 0, 0);
+            await Eventually(() => SessionWindow.Find(moved) == null, 4000);
+        }
+
+        // one click on the cross ends the session and puts the window away
+        _main.Connect("LM-DEM0-4K7Q", StreamMode.Mirror, _main.Devices.ScreenOf("LM-DEM0-4K7Q"));
+        if (_main.Session is { } last)
+        {
+            last.KeepSize = true;
+            await Eventually(() => last.Controller.Phase == SessionPhase.Streaming, 8000);
+            await Task.Delay(300);
+            Ok(last.StripShown, "after a move from full screen the next session has its title strip");
+            bool tray = _hub.Settings.CloseToTray;
+            _hub.Settings.CloseToTray = true;
+            Native.PostMessage(_main.Chrome.Hwnd, 0x0010, 0, 0);
+            Ok(await Eventually(() => _main.Session == null && !_main.AppWindow.IsVisible, 5000), "closing the window during a session ends it and hides the window with one click");
+            _hub.Settings.CloseToTray = tray;
+            _main.AppWindow.Show();
+            await Task.WhenAny(_main.Closing, Task.Delay(5000));
+        }
+
+        // files: only what runs is "running"; a cancelled one is no failure, also after a restart
+        _hub.Transfers.Clear();
+        _hub.Transfers.Add(new Transfer { Name = "坏了.zip", Device = "书房", Incoming = true, Size = 10, State = TransferState.Failed, Error = "连接断开" });
+        _hub.Transfers.Add(new Transfer { Name = "算了.zip", Device = "书房", Incoming = true, Size = 10, State = TransferState.Canceled });
+        _main.Go("files"); await Task.Delay(300);
+        Ok(!HasText(_main.View, "正在传输") && HasText(_main.View, "记录"), "a failed transfer is listed under the finished ones");
+        _hub.Transfers.Clear();
+        _main.Go("devices"); await Task.Delay(300);
+        var strange = _main.Devices.Visible().Where(c => !c.Device.Trusted).ToList();
+        Ok(strange.Count > 0 && strange.All(c => !Tree(c).OfType<Button>().Any(b => (AutomationProperties.GetName(b) ?? "").StartsWith("发送文件给"))), $"devices without pairing offer no file sending ({strange.Count})");
 
         // host notice with a single disconnect click
         var demoNode = _hub.Parts.Node as DemoNode;

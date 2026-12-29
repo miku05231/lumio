@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import app.lumio.cast.UpdateState
 import app.lumio.cast.AppSettings
 import app.lumio.cast.ThemeChoice
 import app.lumio.core.PROTOCOL_VERSION
@@ -114,6 +115,8 @@ fun SettingsScreen(
     onChange: (AppSettings) -> Unit = {},
     onOpenAccessibility: () -> Unit = {},
     modifier: Modifier = Modifier,
+    update: UpdateState = UpdateState.Idle,
+    onUpdate: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
 ) {
     val colors = LocalLumioColors.current
@@ -295,6 +298,27 @@ fun SettingsScreen(
                             Text("协议 v$PROTOCOL_VERSION · 仅局域网直连", style = typo.bodySmall.copy(color = colors.inkSoft))
                         }
                         PillTag("无账号 · 无云端")
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when (update) {
+                                UpdateState.Idle -> "点一下才会联网检查 GitHub 上的新版本"
+                                UpdateState.Checking -> "正在检查最新版本"
+                                UpdateState.Current -> "已经是最新版本"
+                                is UpdateState.Available -> "有新版本 ${update.release.version}，${"%.1f".format(update.release.size / 1e6)} MB"
+                                is UpdateState.Downloading -> "正在下载 ${update.release.version}，${(update.part * 100).toInt()}%"
+                                is UpdateState.Ready -> "${update.release.version} 已下载。安装时投屏和连接会断开；如果系统要求，请先允许流光安装应用"
+                                is UpdateState.Failed -> update.message
+                            },
+                            style = typo.bodySmall.copy(color = if (update is UpdateState.Failed) colors.amber else colors.inkSoft), modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        LumioButton(
+                            when (update) { is UpdateState.Available, is UpdateState.Downloading -> "下载"; is UpdateState.Ready -> "安装"; else -> "检查更新" },
+                            onUpdate, primary = update is UpdateState.Available || update is UpdateState.Ready, compact = true,
+                            enabled = update !is UpdateState.Checking && update !is UpdateState.Downloading,
+                        )
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("没有中央服务器，没有注册和登录。身份和信任关系只保存在这台设备上；配对过的电脑再次连接时仍会校验证书指纹。卸载应用会清除本机身份，需要重新配对。", style = typo.bodySmall.copy(color = colors.inkFaint, lineHeight = 18.sp))

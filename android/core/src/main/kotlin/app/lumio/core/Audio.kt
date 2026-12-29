@@ -54,8 +54,9 @@ class JitterBuffer {
     fun put(seq: Int, data: ByteArray, offset: Int, length: Int, nowUs: Long) {
         if (length !in 1..1500) return
         val s = seq.toLong() and 0xFFFFFFFFL
-        measure(s, nowUs)
-        if (next < 0) next = s
+        val again = measure(s, nowUs)
+        if (next < 0 || again) next = s
+        if (again) playing = false
         if (s < next) { late++; return }
         if (s - next >= SLOTS) {
             // The player fell far behind or the stream jumped: start again at the new position.
@@ -69,14 +70,22 @@ class JitterBuffer {
         if (s > highest) highest = s
     }
 
-    private fun measure(seq: Long, nowUs: Long) {
+    /** True after a pause: sound that was switched off keeps its numbers, so its clock starts anew. */
+    private fun measure(seq: Long, nowUs: Long): Boolean {
         // Transit = arrival minus nominal send time. Its distance from the lowest seen value is the jitter.
         val transit = nowUs / 1000.0 - seq * 10.0
         if (transitBase.isNaN() || transit < transitBase) transitBase = transit
         else transitBase += 0.002 // follows a drifting clock
         val jitter = transit - transitBase
+        if (jitter > 1000) {
+            transitBase = transit
+            jitterPeakMs = 0.0
+            targetMs = 30.0
+            return true
+        }
         jitterPeakMs = if (jitter > jitterPeakMs) jitter else jitterPeakMs + (jitter - jitterPeakMs) * 0.002
         targetMs = (jitterPeakMs + 15.0).coerceIn(20.0, 120.0).let { if (it > targetMs) it else targetMs + (it - targetMs) * 0.01 }
+        return false
     }
 
     /** Copies the next packet to [out]. LOST: conceal one packet. EMPTY: nothing to play, fade to silence. */
@@ -142,8 +151,13 @@ class AudioReceiver {
     @Volatile var volume = 1f
     private var gain = 1f
 
+    /** Called once, with the first sound that arrives. */
+    @Volatile var onFirst: (() -> Unit)? = null
+
     fun onPayload(payload: ByteArray, length: Int, seq: Int, nowUs: Long) {
-        if (length > 4) jitter.put(seq, payload, 4, length - 4, nowUs)
+        if (length <= 4) return
+        jitter.put(seq, payload, 4, length - 4, nowUs)
+        onFirst?.let { onFirst = null; it() }
     }
 
     /**

@@ -56,6 +56,9 @@ public sealed partial class InputSurface : UserControl
     /// <summary>The keyboard hook decides about every key.</summary>
     public bool KeysFromHook { get; set; }
 
+    /// <summary>Asked before a press goes to the other side. True: the press only closed a menu and is used up.</summary>
+    public Func<bool>? Pressing { get; set; }
+
     public void Show(IVideoPresenter? presenter)
     {
         _presenter = presenter;
@@ -98,9 +101,12 @@ public sealed partial class InputSurface : UserControl
 
     private void OnPressed(object s, PointerRoutedEventArgs e)
     {
+        bool used = Pressing?.Invoke() == true;
         Focus(FocusState.Pointer);
         CapturePointer(e.Pointer);
         e.Handled = true;
+        // The release finds no pressed button and stays here as well.
+        if (used) return;
         if (Target is { } t) Change(t, e.GetCurrentPoint(this));
     }
 

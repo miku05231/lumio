@@ -20,12 +20,13 @@ class LoopbackTest {
     private val nodes = ArrayList<LumioNode>()
     private fun folder() = Files.createTempDirectory("lumio-loop").toFile().also { folders += it }
 
-    private fun node(name: String, source: HostSource?, dir: File = folder(), port: Int = 0): LumioNode = LumioNode(
+    private fun node(name: String, source: HostSource?, dir: File = folder(), port: Int = 0, clipboard: Boolean = true): LumioNode = LumioNode(
         dir,
         object : NodeConfig {
             override val deviceName = name
             override val kind = DeviceKind.PHONE
             override val os = "test"
+            override val allowClipboard = clipboard
         },
         source, FolderStore(File(dir, "received")), controlPort = port, mediaPort = 0, discoveryPort = 0,
     ).also { nodes += it }
@@ -129,8 +130,83 @@ class LoopbackTest {
         until("ended by host") { again.state.phase == SessionPhase.ENDED }
         assertEquals("对方停止了投屏", again.state.endReason)
         val refused = watch(viewer, host)
+        until("waiting") { refused.state.waiting != null }
+        host.declineCast()
         until("not hosting") { refused.state.phase == SessionPhase.ENDED }
-        assertTrue(refused.state.endReason!!.contains("还没有开始投屏"))
+        assertEquals("对方没有同意投屏", refused.state.endReason)
+        assertTrue(refused.hooks.clips.isEmpty())
+    }
+
+    @Test fun aRequestWaitsUntilTheOwnerStartsCasting() {
+        val host = node("手机", FakeSource()).apply { start() }
+        val viewer = node("平板", null)
+        val wanted = CopyOnWriteArrayList<String>()
+        var settled = 0
+        host.onCastWanted = { wanted += it }
+        host.onCastSettled = { settled++ }
+        val w = watch(viewer, host)
+        pair(w, host)
+        until("asked") { wanted.isNotEmpty() && w.state.waiting != null }
+        assertEquals(listOf("平板"), wanted)
+        assertTrue(w.state.waiting!!.contains("手机"))
+        host.setHosting(true)
+        until("streaming") { w.video.frames > 10 }
+        assertNull(w.state.waiting)
+        assertEquals(1, settled)
+
+        // A viewer that gives up takes its question with it.
+        w.session.close()
+        host.setHosting(false)
+        until("ended") { w.state.phase == SessionPhase.ENDED }
+        val again = watch(viewer, host)
+        until("asked again") { wanted.size == 2 }
+        again.session.close()
+        until("settled") { settled == 2 }
+    }
+
+    @Test fun theQuestionStaysWhileSomebodyElseStillWaits() {
+        val host = node("手机", FakeSource()).apply { start() }
+        val next = CopyOnWriteArrayList<String>()
+        host.onCastSettled = { next += it ?: "nobody" }
+        val a = watch(node("平板", null), host)
+        pair(a, host)
+        until("first waits") { a.state.waiting != null }
+        val b = watch(node("电脑", null), host)
+        pair(b, host)
+        until("second waits") { b.state.waiting != null }
+        b.session.close()
+        until("second left") { next.size == 1 }
+        assertEquals("平板", next[0])
+        host.declineCast()
+        until("first refused") { a.state.phase == SessionPhase.ENDED }
+        until("nobody waits") { next.size == 2 }
+        assertEquals("nobody", next[1])
+    }
+
+    @Test fun soundCanBeTurnedOnInASessionThatBeganSilent() {
+        val host = node("手机", FakeSource()).apply { start(); setHosting(true) }
+        val viewer = node("平板", null)
+        val w = watch(viewer, host, StreamRequest(codecs = listOf(VideoCodec.H264), audio = false))
+        pair(w, host)
+        until("streaming") { w.video.frames > 30 }
+        assertTrue(w.audio.rms < 100)
+        w.session.setAudio(true)
+        until("sound") { w.audio.rms > 4000 }
+    }
+
+    @Test fun aClosedClipboardStaysClosedInBothDirections() {
+        val source = FakeSource()
+        val host = node("手机", source).apply { start(); setHosting(true) }
+        val viewer = node("平板", null, clipboard = false)
+        val w = watch(viewer, host)
+        pair(w, host)
+        until("streaming") { w.video.frames > 10 }
+        w.session.sendClipboardText("bleibt hier")
+        host.shareClipboard("kommt nicht an")
+        host.shareClipboardImage(tinyPng)
+        Thread.sleep(500)
+        assertNull(source.clipboard)
+        assertTrue(w.hooks.clips.isEmpty() && w.hooks.images.isEmpty())
     }
 
     private fun exerciseAll(s: ViewerSession) {

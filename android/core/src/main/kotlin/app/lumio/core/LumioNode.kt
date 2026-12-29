@@ -67,7 +67,27 @@ class LumioNode(
     /** A trusted device asked for this screen while hosting was off. */
     var onCastWanted: (deviceName: String) -> Unit = {}
 
+    /** One of those devices gave up or was let in. Gets the name of another one that still waits, or null. */
+    var onCastSettled: (next: String?) -> Unit = {}
+    private val waiting = ArrayList<String>()
+
     @Volatile private var hosting = false
+    private val castRefusals = AtomicInteger()
+
+    /** The owner does not want to show the screen: everybody who waits for it is told so. */
+    fun declineCast() { castRefusals.incrementAndGet() }
+
+    /** Waits until casting begins. Null when it did, else what to tell the viewer; an empty text when the viewer left. */
+    private fun waitForCast(inbox: LinkedBlockingQueue<JsonObject>): String? {
+        val refusals = castRefusals.get()
+        val end = System.nanoTime() + CAST_WAIT_MS * 1_000_000
+        while (!hosting) {
+            if (castRefusals.get() != refusals) return "对方没有同意投屏"
+            if (System.nanoTime() > end) return "${config.deviceName} 还没有开始投屏，请在它上面点“开始投屏”后再连接"
+            when (next(inbox, 100)?.str("t")) { CLOSED_TYPE, "stop" -> return "" }
+        }
+        return null
+    }
     @Volatile private var server: ServerSocket? = null
     private val senders = ConcurrentHashMap<String, FileSender>()
     private val connections = AtomicInteger()
@@ -341,9 +361,14 @@ class LumioNode(
             return
         }
         if (!hosting) {
-            c.send("failed", "code" to "notHosting", "message" to "${config.deviceName} 还没有开始投屏，请在它上面点“开始投屏”后再连接")
-            onCastWanted(name)
-            return
+            c.send("waiting", "message" to "请在“${config.deviceName}”上同意投屏")
+            // List and callback under one lock: a device that leaves must not take back the question of a new one.
+            synchronized(waiting) { waiting += name; onCastWanted(name) }
+            val refusal = try { waitForCast(inbox) } finally { synchronized(waiting) { waiting.remove(name); onCastSettled(waiting.lastOrNull()) } }
+            if (refusal != null) {
+                if (refusal.isNotEmpty()) c.send("failed", "code" to "notHosting", "message" to refusal)
+                return
+            }
         }
         images.target = ImageAssembler { if (config.allowClipboard) s.setClipboardImage(it) }
         try {

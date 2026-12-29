@@ -121,7 +121,7 @@ sealed class HostStream : IDisposable
         VideoFormat? f;
         double loss;
         lock (_rateGate) { f = _format; loss = _rate?.LossPercent ?? 0; }
-        return new HostStatus(HostPhase.Active, lead.Connection.PeerName, f, EncoderName, fps, mbps, loss, lead.Link.RttMs, null);
+        return new HostStatus(HostPhase.Active, lead.Connection.PeerName, f, EncoderName, fps, mbps, loss, lead.Link.RttMs, null, ms.Length);
     }
 
     void RaiseStatusChanged() => _ctx.Log.Guard("host", "status event", () => StatusChanged?.Invoke());

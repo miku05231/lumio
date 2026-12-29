@@ -217,4 +217,14 @@ class MiscTest {
             assertTrue(receiver.jitter.targetMs in 20.0..120.0)
         }
     }
+
+    @Test fun soundThatWasSwitchedOffComesBackWithoutDelay() {
+        val b = JitterBuffer()
+        val data = ByteArray(20); val out = ByteArray(1500)
+        for (i in 0 until 200) { b.put(i, data, 0, 20, i * 10_000L); b.take(out) }
+        // A minute later the numbers go on where they stopped.
+        for (i in 200 until 500) { b.put(i, data, 0, 20, 60_000_000L + i * 10_000L); b.take(out) }
+        assertTrue("target ${b.targetMs}", b.targetMs < 40)
+        assertTrue("held ${b.bufferedMs}", b.bufferedMs < 60)
+    }
 }

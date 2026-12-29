@@ -165,7 +165,7 @@ public sealed record RemoteDevice(
 
 public enum HostPhase { Off, Listening, Active }
 public sealed record HostStatus(HostPhase Phase, string? ViewerName, VideoFormat? Format, string? EncoderName,
-    double Fps, double SentMbps, double LossPercent, double RttMs, string? Error);
+    double Fps, double SentMbps, double LossPercent, double RttMs, string? Error, int Viewers = 0);
 
 /// <summary>Shown to the person at the host. Complete it with true to allow.</summary>
 public sealed record PairingRequest(string DeviceName, DeviceKind Kind, string Address, string Code, TaskCompletionSource<bool> Answer);

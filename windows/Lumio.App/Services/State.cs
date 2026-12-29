@@ -5,7 +5,7 @@ namespace Lumio.App.Services;
 
 public sealed record Placement(int X, int Y, int Width, int Height, bool Maximized);
 
-public sealed record TransferRecord(string Name, string Device, string? DeviceId, long Size, bool Incoming, string? Error, string? Path, string? Source, DateTimeOffset At);
+public sealed record TransferRecord(string Name, string Device, string? DeviceId, long Size, bool Incoming, string? Error, string? Path, string? Source, DateTimeOffset At, bool Canceled = false);
 
 /// <summary>What the window remembers by itself. Settings that change behaviour live in LumioSettings.</summary>
 public sealed class UiState
@@ -20,6 +20,8 @@ public sealed class UiState
     public bool TrayHintShown { get; set; }
     public bool SessionsInOwnWindow { get; set; }
     public double Volume { get; set; } = 1;
+    /// <summary>The notice in the corner stays as long as somebody uses this computer; otherwise it goes away after a few seconds.</summary>
+    public bool KeepBadge { get; set; } = true;
     /// <summary>Combo text by action: release, fullscreen, mute, small, end, boss.</summary>
     public Dictionary<string, string> Shortcuts { get; set; } = [];
     /// <summary>Small window opacity from 0.3 to 1.</summary>

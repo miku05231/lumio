@@ -42,16 +42,21 @@ class MediaFileStoreTest {
 
     @Test fun aLargeFileResumesFromPrivatePartsAndIsPublishedAtomically() {
         val payload = ByteArray(5 * 1024 * 1024 + 321) { i -> ((i * 31 + 7) % 251).toByte() }
+        val broken = File(File(context.filesDir, "incoming").apply { mkdirs() }, "old.part").apply { writeText("x") }
         val store = MediaFileStore(context)
+        assertFalse("a part of an older version is not used", broken.exists())
         val first = 70_003
         val name = "旅行照片.bin"
         val incoming = store.begin("peer:file/1", name, payload.size.toLong())
-        val chunk = ByteArray(64 * 1024)
+        // As on the network: the content stands behind a header in a buffer that is used again and again.
+        val header = 12
+        val chunk = ByteArray(64 * 1024 + header) { 0x55 }
+        val room = chunk.size - header
         var offset = 0
         while (offset < first) {
-            val n = minOf(chunk.size, first - offset)
-            for (i in 0 until n) chunk[i] = payload[offset + i]
-            incoming.write(chunk, offset, n)
+            val n = minOf(room, first - offset)
+            for (i in 0 until n) chunk[header + i] = payload[offset + i]
+            incoming.write(chunk, header, n)
             offset += n
         }
         incoming.close(true)
@@ -64,9 +69,9 @@ class MediaFileStoreTest {
         assertArrayEquals(payload.copyOfRange(0, first), seen.toByteArray())
         var written = 0
         while (offset < payload.size) {
-            val n = minOf(chunk.size, payload.size - offset)
-            for (i in 0 until n) chunk[i] = payload[offset + i]
-            resumed.write(chunk, offset, n)
+            val n = minOf(room, payload.size - offset)
+            for (i in 0 until n) chunk[header + i] = payload[offset + i]
+            resumed.write(chunk, header, n)
             offset += n
             written += n
         }
@@ -82,7 +87,7 @@ class MediaFileStoreTest {
         val finalName = values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
         assertEquals("下载/Lumio/$finalName", location)
         assertArrayEquals(payload, requireNotNull(downloads.outputFile).readBytes())
-        assertFalse("committed bytes must not stay in private incoming storage", File(context.filesDir, "incoming/peer__file_1.part").exists())
+        assertFalse("committed bytes must not stay in private incoming storage", File(context.filesDir, "incoming/peer_file_1.part2").exists())
         assertTrue(location.contains("旅行"))
     }
 }

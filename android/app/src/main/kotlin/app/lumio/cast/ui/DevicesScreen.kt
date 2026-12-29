@@ -35,13 +35,16 @@ import app.lumio.core.RemoteDevice
 
 /** A device: its lit screen, its name, its state. No card around it; the screen is the object. */
 @Composable
-private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, onWatch: (() -> Unit)?, sheet: Modifier) {
+private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, onWatch: (() -> Unit)?, sheet: Modifier, canWake: Boolean, waking: Boolean) {
     val colors = LocalLumioColors.current
     val motion = LocalLumioMotion.current
     val typo = MaterialTheme.typography
     val (statusText, statusColor) = when {
+        waking && !device.online -> "正在唤醒…" to colors.teal
+        canWake -> "离线，点一下唤醒并连接" to colors.inkFaint
         !device.online -> "离线" to colors.inkFaint
         device.busy -> "有人正在使用" to colors.coral
+        !device.acceptsSessions && device.kind.handheld -> "在线，连接时要对方同意" to colors.teal
         !device.acceptsSessions -> "在线，没有允许连接" to colors.inkFaint
         !device.trusted -> "在线，第一次连接要配对" to colors.teal
         else -> "在线" to colors.teal
@@ -51,7 +54,7 @@ private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, 
     val scale by animateFloatAsState(if (pressed) motion.pressScale else 1f, motion.press(), label = "screen-press")
     Column(
         Modifier.fillMaxWidth()
-            .clickable(source, null, role = Role.Button, onClickLabel = if (device.online) "连接" else null, onClick = onClick)
+            .clickable(source, null, role = Role.Button, onClickLabel = if (device.online) "连接" else if (canWake) "唤醒并连接" else null, onClick = onClick)
             .semantics(mergeDescendants = true) {},
     ) {
         Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0.5f, 1f) }) {
@@ -124,6 +127,9 @@ fun DevicesScreen(
     onRefresh: () -> Unit = {},
     onConnect: (RemoteDevice) -> Unit = {},
     onWatch: (RemoteDevice) -> Unit = {},
+    /** A sleeping device that a tap may wake. */
+    canWake: (RemoteDevice) -> Boolean = { false },
+    waking: String? = null,
     onAnswerPairing: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
@@ -177,7 +183,9 @@ fun DevicesScreen(
                         maxWidth = itemWidth,
                         sheet = sharedModifier(device),
                         // The digits are compared on the way in, inside the growing screen, as on Windows.
-                        onClick = { if (device.online && device.acceptsSessions && !device.busy) onConnect(device) },
+                        onClick = { if (if (device.online) (device.acceptsSessions || device.kind.handheld) && !device.busy else canWake(device)) onConnect(device) },
+                        canWake = canWake(device),
+                        waking = waking == device.fingerprint,
                         onWatch = if (device.trusted && device.online && device.acceptsSessions && device.busy) ({ onWatch(device) }) else null,
                     )
                 }

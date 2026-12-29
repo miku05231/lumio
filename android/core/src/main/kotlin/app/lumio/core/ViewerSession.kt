@@ -31,6 +31,8 @@ data class ViewerState(
     val muteHost: Boolean = false,
     val lockOnEnd: Boolean = false,
     val stats: SessionStats = SessionStats(),
+    /** What the other side still waits for before it can show anything. */
+    val waiting: String? = null,
 )
 
 /** What a session needs from the app. Callbacks come from the session thread. */
@@ -104,7 +106,7 @@ class ViewerSession internal constructor(
                     if (!everStreamed) { reason = text; break }
                     if (lostAt == 0L) lostAt = System.nanoTime()
                     if (System.nanoTime() - lostAt > RECONNECT_FOR_NS) { reason = text; break }
-                    _state.update { it.copy(phase = SessionPhase.RECONNECTING, hasPicture = false) }
+                    _state.update { it.copy(phase = SessionPhase.RECONNECTING, hasPicture = false, waiting = null) }
                     Thread.sleep(BACKOFF_MS[attempt.coerceAtMost(BACKOFF_MS.size - 1)])
                     attempt++
                 } finally {
@@ -219,12 +221,17 @@ class ViewerSession internal constructor(
     }
 
     private fun await(timeoutMs: Long, type: String): JsonObject {
-        val end = System.nanoTime() + timeoutMs * 1_000_000
+        var end = System.nanoTime() + timeoutMs * 1_000_000
         while (true) {
             val m = inbox.poll((end - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS) ?: throw Ended("对方没有回应")
             when (m.str("t")) {
                 type -> return m
                 CLOSED_TYPE -> throw IOException(m.str("reason") ?: "连接断开")
+                // Somebody has to agree over there; that takes longer than a machine needs.
+                "waiting" -> {
+                    end = System.nanoTime() + (CAST_WAIT_MS + 15_000) * 1_000_000
+                    _state.update { it.copy(waiting = m.str("message")?.take(120)) }
+                }
                 "failed" -> throw Ended(m.str("message")?.take(200) ?: "对方无法开始投屏")
                 "ended" -> throw Ended(m.str("reason")?.take(200) ?: "对方结束了会话")
                 "pairResult" -> if (m.bool("ok") != true) throw Ended(m.str("reason")?.take(120)?.ifBlank { null } ?: "对方拒绝了配对")
@@ -245,10 +252,13 @@ class ViewerSession internal constructor(
         val salt = Pairing.decode(m.str("salt"), 4) ?: throw Ended("会话数据无效")
         val port = m.int("udpPort")?.takeIf { it in 1..65535 } ?: throw Ended("会话数据无效")
         val stream = ((m.long("sessionId") ?: throw Ended("会话数据无效")) and 0xFFFF).toInt()
+        cursors.clear()
         video.configure(format)
-        val receiver = if (m.obj("audio") != null) AudioReceiver() else null
+        // Always there: the other side may begin to send sound later, when it is wanted.
+        val receiver = AudioReceiver()
         audio = receiver
-        receiver?.muted = !request.audio
+        receiver.muted = !request.audio
+        if (m.obj("audio") == null) receiver.onFirst = { audioSink?.start(receiver) }
         val link = ViewerMedia(
             InetAddress.getByName(target.address), port, stream, key, salt, video, receiver,
             onKeyFrameNeeded = { good -> connection?.send("idr", "lastGood" to good) },
@@ -257,10 +267,10 @@ class ViewerSession internal constructor(
         link.setTiming(connection?.rttUs ?: 0, format.fps)
         media = link
         link.start()
-        receiver?.let { audioSink?.start(it) }
+        if (m.obj("audio") != null) audioSink?.start(receiver)
         _state.update {
             it.copy(
-                phase = SessionPhase.STREAMING, format = format, displayId = m.str("displayId"), audio = receiver != null && request.audio,
+                phase = SessionPhase.STREAMING, format = format, displayId = m.str("displayId"), audio = request.audio, waiting = null,
                 caps = m.obj("caps")?.let(RemoteCaps::of) ?: it.caps, pairingCode = null,
                 watching = request.role == ViewerRole.WATCH, controlling = request.role != ViewerRole.WATCH,
                 viewerCount = maxOf(it.viewerCount, 1),
@@ -304,6 +314,17 @@ class ViewerSession internal constructor(
         }
     }
 
+    /** A picture comes only the first time its number is used. */
+    private val cursors = HashMap<Int, ByteArray>()
+
+    private fun cursorPicture(id: Int, text: String?): ByteArray? {
+        if (text == null) return cursors[id]
+        val png = runCatching { java.util.Base64.getDecoder().decode(text) }.getOrNull() ?: return cursors[id]
+        if (cursors.size >= 256) cursors.clear()
+        cursors[id] = png
+        return png
+    }
+
     private fun handle(m: JsonObject) {
         when (m.str("t")) {
             CLOSED_TYPE -> if (!closing) throw IOException(m.str("reason") ?: "连接断开")
@@ -320,11 +341,11 @@ class ViewerSession internal constructor(
             "cursor" -> hooks.onCursor(
                 CursorShape(
                     m.bool("visible") ?: true, m.int("id") ?: 0, m.int("hotX") ?: 0, m.int("hotY") ?: 0, m.int("width") ?: 0, m.int("height") ?: 0,
-                    m.str("png")?.let { text -> runCatching { java.util.Base64.getDecoder().decode(text) }.getOrNull() },
+                    cursorPicture(m.int("id") ?: 0, m.str("png")),
                 ),
             )
-            "clip" -> if (!_state.value.viewOnly) m.str("text")?.let(hooks::onClipboardText)
-            "clipImage" -> if (!_state.value.viewOnly) images.begin(m.long("transferId") ?: 0, m.long("size") ?: 0)
+            "clip" -> if (!_state.value.viewOnly && node.config.allowClipboard) m.str("text")?.let(hooks::onClipboardText)
+            "clipImage" -> if (!_state.value.viewOnly && node.config.allowClipboard) images.begin(m.long("transferId") ?: 0, m.long("size") ?: 0)
             "rumble" -> hooks.onRumble(m.int("pad") ?: 0, m.int("low") ?: 0, m.int("high") ?: 0)
             "viewers" -> {
                 val controlling = m.bool("controlling") ?: !_state.value.watching
@@ -376,14 +397,14 @@ class ViewerSession internal constructor(
 
     fun sendClipboardText(text: String) {
         val s = _state.value
-        if (s.phase == SessionPhase.STREAMING && s.caps.clipboard && !s.viewOnly && !s.watching && text.length <= 1_000_000)
+        if (s.phase == SessionPhase.STREAMING && node.config.allowClipboard && s.caps.clipboard && !s.viewOnly && !s.watching && text.length <= 1_000_000)
             connection?.send("clip", "kind" to "text", "text" to text)
     }
 
     fun sendClipboardImage(png: ByteArray) {
         val s = _state.value
         val c = connection ?: return
-        if (s.phase == SessionPhase.STREAMING && s.caps.clipboard && !s.viewOnly && !s.watching) sendImage(c, png)
+        if (s.phase == SessionPhase.STREAMING && node.config.allowClipboard && s.caps.clipboard && !s.viewOnly && !s.watching) sendImage(c, png)
     }
 
     /** A wish and the message about it belong together, also while a reconnect sends all of them again. */

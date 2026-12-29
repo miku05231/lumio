@@ -48,6 +48,8 @@ class PlatformPolicyTest {
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
             "android.permission.RECORD_AUDIO",
+            // The update from GitHub; the system asks the person before every installation.
+            "android.permission.REQUEST_INSTALL_PACKAGES",
         )
         assertEquals(expected, requested.filterNot { it.endsWith(".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION") }.toSet())
         assertFalse(requested.any { it.endsWith("EXTERNAL_STORAGE") })

@@ -161,7 +161,7 @@ public sealed partial class NoticeBar : UserControl
 public sealed partial class LiveBadge : UserControl
 {
     private readonly TextBlock _name = Ui.Text("", "Text13Strong");
-    public LiveBadge(Action stop)
+    public LiveBadge(Action stop, Action putAway)
     {
         IsTabStop = false;
         var b = Ui.Button("GhostStopButton", "断开", stop, "断开远程控制");
@@ -169,11 +169,15 @@ public sealed partial class LiveBadge : UserControl
         var dot = new LiveDot { Margin = new Thickness(4, 0, 0, 0) };
         var text = Ui.Column(0, _name, Ui.Text("正在使用这台电脑", "Text12Soft"));
         text.VerticalAlignment = VerticalAlignment.Center;
+        var away = Ui.IconButton("\uE711", "收起提示", putAway, 12);
+        away.Width = away.Height = 32;
         var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(14, 0, 8, 0) };
-        for (int i = 0; i < 3; i++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        for (int i = 0; i < 4; i++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         row.Children.Add(dot);
         row.Children.Add(text.At(1));
         row.Children.Add(b.At(2));
+        away.Margin = new Thickness(-8, 0, 0, 0);
+        row.Children.Add(away.At(3));
         Content = row;
     }
     public string Viewer { set { _name.Text = value; AutomationProperties.SetName(this, value + " 正在使用这台电脑"); } }

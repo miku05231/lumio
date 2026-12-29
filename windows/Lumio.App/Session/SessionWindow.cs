@@ -49,6 +49,9 @@ public sealed partial class SessionWindow : Window
         }
     }
 
+    /// <summary>The view of the session window in front, or of any session window when the main window is not to be seen.</summary>
+    internal static SessionView? Nearest(bool mainInView) => (Open_.FirstOrDefault(w => w.Chrome.IsForeground) ?? (mainInView ? null : Open_.LastOrDefault(w => w.AppWindow.IsVisible && !w.Chrome.Minimized)))?._view;
+
     public static SessionWindow? Find(SessionController c) => Open_.FirstOrDefault(w => w.Controller == c);
 
     public static SessionWindow Open(Hub hub, SessionController controller, MainWindow main, ImageSource? picture, bool fullScreen)

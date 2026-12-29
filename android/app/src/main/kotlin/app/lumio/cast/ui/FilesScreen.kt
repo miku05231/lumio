@@ -112,7 +112,7 @@ fun FilesScreen(
 ) {
     val colors = LocalLumioColors.current
     val typo = MaterialTheme.typography
-    val targets = remember(devices) { devices.filter { it.trusted && it.online && it.acceptsSessions && !it.busy } }
+    val targets = remember(devices) { devices.filter { it.trusted && it.online && (it.acceptsSessions || it.kind.handheld) } }
     Box(modifier.fillMaxSize()) {
     Column(Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(contentPadding)) {
         PageHeader(title = "文件")

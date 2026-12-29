@@ -15,6 +15,8 @@ public sealed record Options
     public bool Extend { get; init; }
     public bool FullScreen { get; init; }
     public bool Minimized { get; init; }
+    /// <summary>First start after an update: true when it worked, false when the old version is back.</summary>
+    public bool? Updated { get; init; }
     public string? Shot { get; init; }
     public string? State { get; init; }
     /// <summary>Folder for a burst of frames of the transition that leads to State.</summary>
@@ -45,6 +47,8 @@ public sealed record Options
                 case "--extend": o = o with { Extend = true }; break;
                 case "--fullscreen": o = o with { FullScreen = true }; break;
                 case "--minimized": o = o with { Minimized = true }; break;
+                case "--updated": o = o with { Updated = true }; break;
+                case "--update-failed": o = o with { Updated = false }; break;
                 case "--shot": o = o with { Shot = Next() }; break;
                 case "--state": o = o with { State = Next() }; break;
                 case "--burst": o = o with { Burst = Next() }; break;
@@ -72,6 +76,7 @@ public static class Program
 #if REAL_CORE
         if (args is ["--test-encoders", var report, var known, var card]) return Lumio.Media.EncoderTests.RunHere(report, known, card);
 #endif
+        if (args is ["--finish-update", var pid, var place, .. var rest]) return UpdateFinisher.Run(pid, place, rest);
         Options = Options.Parse(args);
         bool demo = AppComposition.IsDemo(Options);
         string folder = Options.Detached

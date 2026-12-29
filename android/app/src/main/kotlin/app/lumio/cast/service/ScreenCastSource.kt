@@ -166,28 +166,38 @@ class ScreenCastSource(
         synchronized(lock) {
             if (running) throw HostRefused("busy", "这台设备已经在投屏")
             val mp = projection ?: throw HostRefused("consent", "需要重新允许录屏")
-            val candidates = request.codecs.filter { c -> CodecSupport.encoders(c).isNotEmpty() }
+            val candidates = request.codecs.filter { it in CodecSupport.encodable }
                 .ifEmpty { listOf(VideoCodec.H264).filter { c -> CodecSupport.encoders(c).isNotEmpty() } }
             if (candidates.isEmpty()) throw HostRefused("encoder", "这台设备没有可用的视频编码器")
-            val c = candidates.first()
             val (sw, sh) = panel()
-            val f = targetFormat(c, request, sw, sh)
 
             val thread = HandlerThread("lumio-encoder").also { it.start() }
             encoderThread = thread
             encoderHandler = Handler(thread.looper)
             val gen = generation.incrementAndGet()
-            val enc: MediaCodec
-            val surface: Surface
-            try {
-                enc = createEncoder(c, f, gen)
-                surface = enc.createInputSurface()
-                enc.start()
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot start encoder: ${e.message}", e)
-                thread.quitSafely(); encoderThread = null; encoderHandler = null
-                throw HostRefused("encoder", "无法启动屏幕编码：${e.message ?: "编码器不可用"}")
+            var started: Triple<VideoFormat, MediaCodec, Surface>? = null
+            var failure: Exception? = null
+            for (codec in candidates) {
+                val wanted = targetFormat(codec, request, sw, sh)
+                var fresh: MediaCodec? = null
+                try {
+                    fresh = createEncoder(codec, wanted, gen)
+                    val input = fresh.createInputSurface()
+                    fresh.start()
+                    started = Triple(wanted, fresh, input)
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, "cannot start the ${codec.wire} encoder: ${e.message}", e)
+                    failure = e
+                    try { fresh?.release() } catch (_: Exception) {}
+                }
             }
+            if (started == null) {
+                thread.quitSafely(); encoderThread = null; encoderHandler = null
+                throw HostRefused("encoder", "无法启动屏幕编码：${failure?.message ?: "编码器不可用"}")
+            }
+            val (f, enc, surface) = started
+            val c = f.codec
             this.request = request
             this.output = output
             this.format = f
@@ -210,7 +220,7 @@ class ScreenCastSource(
                     }
 
                     override fun onCapturedContentResize(width: Int, height: Int) {
-                        if (width > 0 && height > 0) main.post { rebuild(width, height) }
+                        if (width > 0 && height > 0) main.post { resized(width, height) }
                     }
                 }
                 projectionCallback = cb
@@ -234,7 +244,7 @@ class ScreenCastSource(
                         override fun onDisplayChanged(displayId: Int) {
                             if (displayId == Display.DEFAULT_DISPLAY) {
                                 val (w, h) = panel()
-                                main.post { rebuild(w, h) }
+                                main.post { resized(w, h) }
                             }
                         }
                     }
@@ -250,7 +260,8 @@ class ScreenCastSource(
                 throw if (e is HostRefused) e else HostRefused("capture", e.message ?: "无法开始屏幕采集")
             }
             Log.i(TAG, "capture started for $viewerName: ${c.wire} ${f.width}x${f.height}@${f.fps} ${f.bitrateKbps}kbps")
-            if (request.audio && limits().audio) startAudioLocked(mp, output)
+            // Also for a viewer that began silent: it may want sound later. Until then nothing is sent to it.
+            if (limits().audio) startAudioLocked(mp, output)
             return f
         }
     }
@@ -381,6 +392,12 @@ class ScreenCastSource(
         }
     }
 
+    /** From the display: it also reports every change of its refresh rate, which needs no new encoder. */
+    private fun resized(width: Int, height: Int) {
+        synchronized(lock) { if (width == sourceW && height == sourceH) return }
+        rebuild(width, height)
+    }
+
     /** Rebuild the encoder when the captured display changes orientation or content size. */
     private fun rebuild(width: Int, height: Int) {
         var oldCodec: MediaCodec? = null
@@ -390,7 +407,8 @@ class ScreenCastSource(
             val req = request ?: return
             val c = format?.codec ?: return
             val f = targetFormat(c, req, width, height)
-            if (width == sourceW && height == sourceH && f == format) return
+            // The bit rate changes all the time and needs no new encoder.
+            if (width == sourceW && height == sourceH && f.copy(bitrateKbps = 0) == format?.copy(bitrateKbps = 0)) return
             try {
                 val gen = generation.incrementAndGet()
                 val fresh = createEncoder(c, f, gen)

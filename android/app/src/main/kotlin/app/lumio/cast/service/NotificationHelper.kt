@@ -13,11 +13,14 @@ import app.lumio.core.FileProgress
 import java.util.Locale
 
 object NotificationHelper {
+    const val EXTRA_TAB = "lumio.tab"
     const val CHANNEL_CAST = "lumio-cast"
     const val CHANNEL_TRANSFER = "lumio-transfers"
     const val CHANNEL_ALERT = "lumio-alerts"
     const val CAST_NOTIFICATION_ID = 4101
     const val TRANSFER_NOTIFICATION_ID = 4102
+    const val CAST_REQUEST_ID = 4103
+    const val TRANSFER_DONE_ID = 4104
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -34,9 +37,10 @@ object NotificationHelper {
     private fun openApp(context: Context, tab: String? = null): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            if (tab != null) putExtra("lumio.tab", tab)
+            if (tab != null) putExtra(EXTRA_TAB, tab)
         }
-        return PendingIntent.getActivity(context, 0, intent, immutable(0))
+        // Intents that differ only in what they carry are one to the system, so every tab has a number of its own.
+        return PendingIntent.getActivity(context, tab.hashCode(), intent, immutable(0))
     }
 
     fun castNotification(context: Context, text: String, viewers: Int = 0): Notification {
@@ -108,15 +112,38 @@ object NotificationHelper {
             .build()
     }
 
-    fun cancelTransfers(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(TRANSFER_NOTIFICATION_ID)
+    /** One notification for each file. The result has a number of its own: Android drops updates of the same one that come too fast. */
+    fun showTransfer(context: Context, t: FileProgress) {
+        val n = when {
+            t.error != null -> transferFailed(context, t)
+            t.finished -> transferFinished(context, t)
+            else -> transferProgress(context, t)
+        }
+        val over = t.finished || t.error != null
+        try {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm.cancel(t.key, if (over) TRANSFER_NOTIFICATION_ID else TRANSFER_DONE_ID)
+            nm.notify(t.key, if (over) TRANSFER_DONE_ID else TRANSFER_NOTIFICATION_ID, n)
+        } catch (_: SecurityException) {}
+    }
+
+    fun cancelTransfer(context: Context, key: String) = context.getSystemService(NotificationManager::class.java).run {
+        cancel(key, TRANSFER_NOTIFICATION_ID)
+        cancel(key, TRANSFER_DONE_ID)
+    }
+
+    /** Somebody asks for this screen while the app is out of sight. */
+    fun castRequest(context: Context, name: String) = alert(context, "$name 想观看你的屏幕", "点这里打开流光，选择是否允许", CAST_REQUEST_ID)
+
+    fun cancelCastRequest(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(CAST_REQUEST_ID)
 
     /** A notice while the app is in front; also used for clipboard/rumble events. */
-    fun alert(context: Context, title: String, text: String) {
+    fun alert(context: Context, title: String, text: String, id: Int = text.hashCode()) {
         try {
             val n = Notification.Builder(context, CHANNEL_ALERT)
                 .setSmallIcon(R.drawable.ic_stat_lumio).setContentTitle(title).setContentText(text)
                 .setAutoCancel(true).setContentIntent(openApp(context)).build()
-            context.getSystemService(NotificationManager::class.java).notify(text.hashCode(), n)
+            context.getSystemService(NotificationManager::class.java).notify(id, n)
         } catch (_: SecurityException) {}
     }
 }

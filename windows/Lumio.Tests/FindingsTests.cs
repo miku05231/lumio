@@ -22,10 +22,10 @@ public static class FindingsTests
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetProcessHandleCount(IntPtr process, out uint count);
 
-    static uint Handles()
+    static int Handles()
     {
         if (!GetProcessHandleCount(GetCurrentProcess(), out uint n)) throw new InvalidOperationException("GetProcessHandleCount failed");
-        return n;
+        return (int)n;
     }
 
     /// <summary>The extended capabilities the last welcome, started or config message brought; the public Caps record is fixed by the contract.</summary>
@@ -174,7 +174,7 @@ public static class FindingsTests
         for (int i = 0; i < 4; i++) await One(i == 0);
         Collect();
         await Task.Delay(300);
-        uint baseline = Handles();
+        int baseline = Handles();
         ctx.Say($"handles before: {baseline}");
         for (int i = 0; i < 30; i++)
         {
@@ -183,7 +183,7 @@ public static class FindingsTests
         }
         Collect();
         await Task.Delay(500);
-        uint after = Handles();
+        int after = Handles();
         ctx.Say($"handles after thirty sessions and collection: {after} (baseline {baseline}, growth {after - baseline})");
         // Every session owns sockets, events, timers and threads; once they are closed and collected the count must be back at its plateau.
         Check.True(after - baseline < 30, $"handles grew by {after - baseline} over thirty sessions (baseline {baseline}, after {after})");
