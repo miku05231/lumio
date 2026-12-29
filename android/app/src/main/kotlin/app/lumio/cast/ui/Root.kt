@@ -313,6 +313,7 @@ fun LumioRoot(runtime: LumioRuntime) {
                                         onOpenAccessibility = ::openAccessibilitySettings,
                                         modifier = Modifier.fillMaxSize(),
                                         onOpenSettings = { tab = AppTab.SETTINGS },
+                                        fullControl = app.lumio.cast.shell.ShellControl.available.collectAsState().value,
                                     )
                                     AppTab.FILES -> FilesScreen(
                                         transfers = transfers,

@@ -26,6 +26,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.KeyEvent
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import app.lumio.cast.media.CodecSupport
@@ -35,6 +36,8 @@ import app.lumio.core.HostOutput
 import app.lumio.core.HostRefused
 import app.lumio.core.HostSource
 import app.lumio.core.InputTarget
+import app.lumio.cast.shell.DirectInput
+import app.lumio.cast.shell.ShellControl
 import app.lumio.core.Log
 import app.lumio.core.OpusPacketEncoder
 import app.lumio.core.RemoteCaps
@@ -59,6 +62,7 @@ import kotlin.math.roundToInt
 class ScreenCastSource(
     private val context: Context,
     private val controlEnabled: () -> Boolean,
+    private val limits: () -> CastLimits = { CastLimits() },
 ) : HostSource {
     private val lock = Any()
     private val main = Handler(Looper.getMainLooper())
@@ -81,7 +85,13 @@ class ScreenCastSource(
     private var sourceH = 0
     private var running = false
     private var audio: AudioCapture? = null
-    private var speakerMutedByUs = false
+    private val notes = context.getSharedPreferences("lumio-capture", Context.MODE_PRIVATE)
+    /** On disk as well: when the app is ended while the speaker is off, the next start switches it on again. */
+    private var speakerMutedByUs: Boolean
+        get() = notes.getBoolean("muted", false)
+        set(value) { notes.edit().putBoolean("muted", value).commit() }
+
+    init { if (speakerMutedByUs) setSpeakerMuted(false) }
 
     @Volatile override var sendsAudio: Boolean = false
         private set
@@ -119,7 +129,22 @@ class ScreenCastSource(
     )
 
     override val input: InputTarget?
-        get() = if (controlEnabled()) LumioAccessibilityService.current else null
+        get() = chosen().also { now ->
+            val before = lastInput.getAndSet(now)
+            // Whatever was held through the other way, or before control was switched off, is let go.
+            if (before !== now) before?.releaseAll()
+        }
+
+    private val lastInput = java.util.concurrent.atomic.AtomicReference<InputTarget?>()
+
+    private fun chosen(): InputTarget? = when {
+            !controlEnabled() -> null
+            // Real events from the helper follow at once and reach every app; the accessibility service is the way without it.
+            ShellControl.available.value -> direct
+            else -> LumioAccessibilityService.current
+        }
+
+    private val direct = DirectInput(::panel, ShellControl::inject, ShellControl::openNotifications)
 
     /** Attach the consent token obtained by this session; must only be called after startForeground. */
     fun attachProjection(mp: MediaProjection) {
@@ -127,13 +152,12 @@ class ScreenCastSource(
     }
 
     private fun targetFormat(c: VideoCodec, req: StreamRequest, sw: Int, sh: Int): VideoFormat {
-        val longEdge = maxOf(req.width, req.height).coerceIn(160, 4096)
-        val maxSource = max(sw, sh)
-        val scale = min(1f, longEdge.toFloat() / maxSource)
+        val limit = limits()
+        val scale = limit.scale(req.width, req.height, sw, sh)
         var w = (sw * scale).roundToInt().let { it - (it and 1) }
         var h = (sh * scale).roundToInt().let { it - (it and 1) }
         w = w.coerceIn(160, 4096); h = h.coerceIn(160, 4096)
-        val fps = min(req.fps, panelHz()).coerceIn(10, 240)
+        val fps = limit.fps(req.fps, panelHz())
         val kbps = if (req.bitrateKbps > 0) req.bitrateKbps else automaticBitrateKbps(c, w, h, fps)
         return VideoFormat(c, w, h, fps, kbps)
     }
@@ -226,7 +250,7 @@ class ScreenCastSource(
                 throw if (e is HostRefused) e else HostRefused("capture", e.message ?: "无法开始屏幕采集")
             }
             Log.i(TAG, "capture started for $viewerName: ${c.wire} ${f.width}x${f.height}@${f.fps} ${f.bitrateKbps}kbps")
-            if (request.audio) startAudioLocked(mp, output)
+            if (request.audio && limits().audio) startAudioLocked(mp, output)
             return f
         }
     }
@@ -237,7 +261,11 @@ class ScreenCastSource(
         m.setInteger(MediaFormat.KEY_BIT_RATE, f.bitrateKbps * 1000)
         m.setInteger(MediaFormat.KEY_FRAME_RATE, f.fps)
         m.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        if (attempt == 0) m.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / f.fps)
+        // A picture is repeated only after a real pause: it pushes the last one out of the encoder. With the length of a single
+        // frame every picture that came a little late was sent twice, 146 a second on a 120 Hz screen.
+        if (attempt == 0) m.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, max(40_000L, 3_000_000L / f.fps))
+        // Dropped before the encoder, so that no picture is missing that a later one refers to.
+        if (attempt < 2) m.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, f.fps.toFloat())
         if (attempt == 0) {
             m.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             if (Build.VERSION.SDK_INT >= 29) m.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
@@ -464,7 +492,7 @@ class ScreenCastSource(
             try {
                 @Suppress("DEPRECATION")
                 val alreadyMuted = am.isStreamMute(AudioManager.STREAM_MUSIC)
-                if (on && !speakerMutedByUs && !alreadyMuted) {
+                if (on && !alreadyMuted) {
                     am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
                     speakerMutedByUs = true
                 } else if (!on && speakerMutedByUs) {
@@ -529,6 +557,12 @@ class ScreenCastSource(
 
     override fun typeText(text: String) {
         if (!controlEnabled()) return
+        if (ShellControl.available.value) {
+            // Pasting works in every text field, also for characters that no key has.
+            setClipboardText(text)
+            main.postDelayed({ if (controlEnabled()) direct.tap(KeyEvent.KEYCODE_PASTE) }, 80)
+            return
+        }
         (LumioAccessibilityService.current as? LumioAccessibilityService)?.typeIntoFocusedField(text)
     }
 

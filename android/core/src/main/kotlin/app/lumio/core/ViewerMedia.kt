@@ -185,9 +185,11 @@ class ViewerMedia(
         while (!closed) {
             woken = false
             var now = nowUs()
-            if (now >= helloAt) {
+            // The host lets go of everything after 1.5 s of silence, so a held button must not hang on a single datagram.
+            val gap = if (!gotVideo) 100_000 else if (input.holding) 250_000 else 1_000_000
+            if (now >= helloAt || helloAt - now > gap) {
                 transmit(datagram, helloSealer.seal(payload, 0, 0, datagram))
-                helloAt = now + if (gotVideo) 1_000_000 else 100_000
+                helloAt = now + gap
             }
             var length = input.build(payload)
             if (length > 0) {

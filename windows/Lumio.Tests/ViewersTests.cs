@@ -360,6 +360,12 @@ public static class ViewersTests
 
         extras.SetMuteHost(true);
         await Check.Until(() => speaker.On, 4000, "muted again");
+
+        // The wish belongs to the session, not to one connection.
+        int changes = speaker.Changes;
+        long shown = presenter.Submitted;
+        Flows.CutControlLink(session, "cut by test");
+        await Check.Until(() => session.Phase == SessionPhase.Streaming && presenter.Submitted >= shown + 5 && speaker.Changes >= changes + 2 && speaker.On, 12000, "muted again after a reconnect");
         await watch.DisposeAsync();
         await Check.Until(() => !speaker.On, 6000, "the mute is undone when the session ends");
         await Check.Until(() => host.Node.Host.Phase == HostPhase.Listening, 6000, "host listening after the session");

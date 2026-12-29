@@ -49,6 +49,14 @@
             </intent-filter>
         </activity>
 
+        <!-- The helper for full control, started over USB debugging, hands its connection over here. Only the system and
+             the shell user hold this permission; ShellBridge checks the caller as well. -->
+        <provider
+            android:name=".shell.ShellBridge"
+            android:authorities="app.lumio.cast.shell"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <service
             android:name=".service.CastService"
             android:exported="false"

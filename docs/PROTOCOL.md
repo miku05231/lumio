@@ -84,7 +84,7 @@ Viewer to host:
 
 | t | fields |
 |---|---|
-| `start` | `mode` (`mirror`,`extend`), `displayId?`, `width`,`height`,`fps`, `bitrateKbps` (0 = auto), `codecs` (ordered, from `h264`,`hevc`,`av1`), `audio`, `maxDatagram` |
+| `start` | `mode` (`mirror`,`extend`), `displayId?`, `width`,`height`,`fps`, `bitrateKbps` (0 = auto), width and height 0 = the size of the screen, `codecs` (ordered, from `h264`,`hevc`,`av1`), `audio`, `maxDatagram` |
 | `stop` | |
 | `idr` | `lastGood` frame index; asks for a key frame |
 | `stats` | see 5, once per second |

@@ -42,9 +42,10 @@ data class AppSettings(
     val wakeOnConnect: Boolean = true,
     // This phone as the source
     val castAudio: Boolean = true,
-    val castFps: Int = 60,
+    /** Upper limits for a viewer, 0 for none. Stored under new names: under the old ones they never had an effect. */
+    val castFps: Int = 0,
     /** Longest side of the picture that is sent; 0 is the size of the screen. */
-    val castSize: Int = 1920,
+    val castSize: Int = 0,
     val allowControl: Boolean = false,
     val allowClipboard: Boolean = true,
     val allowFiles: Boolean = true,
@@ -54,8 +55,8 @@ data class AppSettings(
         "deviceName" to deviceName, "theme" to theme.wire, "reduceMotion" to reduceMotion, "haptics" to haptics, "fps" to fps,
         "bitrateKbps" to bitrateKbps, "resolution" to resolution, "codec" to (codec?.wire ?: "auto"), "fill" to fill, "smooth" to smooth,
         "showStats" to showStats, "playAudio" to playAudio, "pointerSpeed" to pointerSpeed, "naturalScroll" to naturalScroll,
-        "pictureInPicture" to pictureInPicture, "wakeOnConnect" to wakeOnConnect, "castAudio" to castAudio, "castFps" to castFps,
-        "castSize" to castSize, "allowControl" to allowControl, "allowClipboard" to allowClipboard, "allowFiles" to allowFiles, "castHintSeen" to castHintSeen,
+        "pictureInPicture" to pictureInPicture, "wakeOnConnect" to wakeOnConnect, "castAudio" to castAudio, "castMaxFps" to castFps,
+        "castMaxSize" to castSize, "allowControl" to allowControl, "allowClipboard" to allowClipboard, "allowFiles" to allowFiles, "castHintSeen" to castHintSeen,
     )
 
     companion object {
@@ -71,7 +72,8 @@ data class AppSettings(
                 showStats = b("showStats", d.showStats), playAudio = b("playAudio", d.playAudio),
                 pointerSpeed = o.double("pointerSpeed")?.toFloat()?.coerceIn(0.3f, 3f) ?: d.pointerSpeed, naturalScroll = b("naturalScroll", d.naturalScroll),
                 pictureInPicture = b("pictureInPicture", d.pictureInPicture), wakeOnConnect = b("wakeOnConnect", d.wakeOnConnect),
-                castAudio = b("castAudio", d.castAudio), castFps = o.int("castFps")?.coerceIn(10, 120) ?: d.castFps, castSize = o.int("castSize") ?: d.castSize,
+                castAudio = b("castAudio", d.castAudio), castFps = o.int("castMaxFps")?.let { if (it <= 0) 0 else it.coerceIn(10, 240) } ?: d.castFps,
+                castSize = o.int("castMaxSize")?.let { if (it <= 0) 0 else it.coerceIn(360, 4096) } ?: d.castSize,
                 allowControl = b("allowControl", d.allowControl), allowClipboard = b("allowClipboard", d.allowClipboard), allowFiles = b("allowFiles", d.allowFiles),
                 castHintSeen = b("castHintSeen", d.castHintSeen),
             )

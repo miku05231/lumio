@@ -7,6 +7,7 @@ import app.lumio.cast.files.MediaFileStore
 import app.lumio.cast.files.SharedFiles
 import app.lumio.cast.files.UriOutgoingFile
 import app.lumio.cast.media.CodecSupport
+import app.lumio.cast.service.CastLimits
 import app.lumio.cast.service.LumioAccessibilityService
 import app.lumio.cast.service.NotificationHelper
 import app.lumio.cast.service.ScreenCastSource
@@ -28,7 +29,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import app.lumio.cast.shell.ShellControl
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Live values the node asks for; edits in settings are visible to the next announcement or session. */
@@ -45,7 +51,9 @@ private class RuntimeConfig(private val store: SettingsStore) : NodeConfig {
 class LumioRuntime(private val app: Context, val settings: SettingsStore) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val folder = File(app.filesDir, "lumio").apply { mkdirs() }
-    val source: ScreenCastSource = ScreenCastSource(app) { settings.values.value.allowControl }
+    val source: ScreenCastSource = ScreenCastSource(app, { settings.values.value.allowControl }) {
+        settings.values.value.let { CastLimits(it.castAudio, it.castFps, it.castSize) }
+    }
     val node: LumioNode = LumioNode(folder, RuntimeConfig(settings), source, MediaFileStore(app))
     private var multicast: WifiManager.MulticastLock? = null
     private val lastNotify = HashMap<String, Long>()
@@ -83,6 +91,10 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
         }
         scope.launch {
             settings.values.collect { try { node.announce() } catch (_: Exception) {} }
+        }
+        scope.launch {
+            combine(settings.values.map { it.allowControl }, ShellControl.available) { allowed, helper -> allowed to helper }
+                .distinctUntilChanged().drop(1).collect { node.refreshCaps() }
         }
     }
 

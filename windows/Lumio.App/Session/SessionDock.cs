@@ -380,6 +380,7 @@ public sealed partial class SessionDock : UserControl
             Ui.Text($"游戏模式把鼠标锁在画面里，适合转动视角。按 {release} 释放。", "Text12Soft", TextWrapping.Wrap));
         if (!C.IsPhone) p.Children.Add(keys);
         if (!C.IsPhone) p.Children.Add(watch);
+        else p.Children.Add(FullControlRow());
         return p;
     }
 
@@ -396,7 +397,7 @@ public sealed partial class SessionDock : UserControl
         value.HorizontalAlignment = HorizontalAlignment.Right;
         row.Children.Add(value.At(1));
         var mute = SwitchRow("静音", "不再接收对方的声音", C.Muted, C.SetMuted, out var toggle);
-        var hostMute = SwitchRow("被控端静音", "只关掉对方电脑的扬声器，画面声音照常播放", C.MuteHost, C.SetMuteHost, out _);
+        var hostMute = SwitchRow("被控端静音", C.IsPhone ? "只关掉手机的扬声器，这里照常有声音" : "只关掉对方电脑的扬声器，画面声音照常播放", C.MuteHost, C.SetMuteHost, out _);
         _panelRefresh.Add(() => { slider.IsEnabled = !C.Muted; toggle.IsChecked = C.Muted; });
         return Ui.Column(8, Head("声音"), row, mute, hostMute);
     }
@@ -485,13 +486,39 @@ public sealed partial class SessionDock : UserControl
         return p;
     }
 
+    private Grid FullControlRow()
+    {
+        string id = C.Device?.Id ?? "";
+        Switch toggle = null!;
+        var row = SwitchRow("完整控制", "手势实时跟手，微信、QQ 也能操作。手机要打开 USB 调试并连着这台电脑", Hub.Store.Value.FullControl.Contains(id), on =>
+        {
+            if (on) Try().Watch("full control");
+            else { Hub.Store.Value.FullControl.Remove(id); Hub.Store.Touch(); _view.Say("下次连接不再自动开启，手机重启后失效"); }
+        }, out toggle);
+        return row;
+
+        async Task Try()
+        {
+            toggle.IsEnabled = false;
+            _view.Say("正在开启完整控制");
+            var r = await _view.EnableFullControlAsync();
+            toggle.IsEnabled = true;
+            if (!r.Ok) toggle.IsChecked = false;
+        }
+    }
+
     private StackPanel MorePanel()
     {
         var p = Ui.Column(8,
             Tile("截图", null, () => { ClosePanel(); _view.TakeSnapshot(); }, glyph: "\uE722"),
             Tile("选择全屏显示器", null, () => Open("monitors"), glyph: "\uE7F4"));
         if (!_view.OwnWindow) p.Children.Add(Tile("移到独立窗口", null, () => { ClosePanel(); _view.RequestPopOut(); }, glyph: "\uE8A7"));
-        if (C.Session?.Caps.Power == true) p.Children.Add(Tile("电源", null, () => Open("power"), glyph: "\uE7E8"));
+        if (C.IsPhone)
+        {
+            p.Children.Add(Tile("手机按键", null, () => Open("keys"), glyph: "\uE8EA"));
+            p.Children.Add(FullControlRow());
+        }
+        if (C.Session?.Caps.Power == true && !C.IsPhone) p.Children.Add(Tile("电源", null, () => Open("power"), glyph: "\uE7E8"));
         var top = SwitchRow("窗口置顶", null, _view.Chrome.OnTop, v => _view.Chrome.OnTop = v, out var topSwitch);
         topSwitch.IsEnabled = !_view.Chrome.FullScreen;
         p.Children.Add(top);

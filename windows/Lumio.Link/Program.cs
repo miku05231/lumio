@@ -1,5 +1,5 @@
 // Real transport and real media without the user interface: one side hosts, the other views.
-//   Lumio.Link host --allow <viewer ip> [--seconds 60] [--listen <ip>] [--motion]
+//   Lumio.Link host --allow <viewer ip> [--seconds 60] [--listen <ip>] [--motion] [--name <shown name>]   buttons and touches are listed with their times
 //   Lumio.Link view <ip[:port]> [--seconds 20] [--codec hevc|h264|av1] [--fps 60] [--size 1920x1080] [--mbps 0] [--no-window] [--no-audio] [--input-test] [--vary-bitrate]
 // The host only counts remote input. It never injects it, and never touches clipboard, power or privacy screen.
 using System.Diagnostics;
@@ -32,6 +32,7 @@ await using var node = new LumioNode(new LumioNodeOptions(data, new LumioMediaFa
     MediaPort = role == "host" ? LumioNodeOptions.DefaultMediaPort : 0
 });
 node.Settings.HostAtStart = false;
+if (Text("--name") is { } called) node.Settings.DeviceName = called;
 node.Settings.AllowPower = false;
 node.Settings.AllowClipboard = false;
 node.Settings.AllowFiles = false;
@@ -138,13 +139,33 @@ sealed class CountingInput : IInputSink
     public void SetTarget(DisplayInfo display) { }
     public void PointerAbsolute(double u, double v) => Interlocked.Increment(ref _moves);
     public void PointerRelative(int dx, int dy) => Interlocked.Increment(ref _moves);
-    public void Button(int button, bool down) => Interlocked.Increment(ref _buttons);
+    // Buttons and first and last touches, with the time they were held, to see whether a long press survives.
+    readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+    readonly Dictionary<int, double> _since = [];
+    void Note(int what, string name, bool down)
+    {
+        var now = _clock.Elapsed.TotalSeconds;
+        lock (_since)
+        {
+            if (down) { _since[what] = now; Console.WriteLine($"input {name} down"); }
+            else if (_since.Remove(what, out var at)) Console.WriteLine($"input {name} up after {now - at:0.00} s");
+        }
+    }
+    public void Button(int button, bool down) { Interlocked.Increment(ref _buttons); Note(button, "button " + button, down); }
     public void Wheel(int vertical, int horizontal) => Interlocked.Increment(ref _other);
     public void Key(ushort virtualKey, ushort scanCode, bool down) => Interlocked.Increment(ref _keys);
     public void Text(string text) => Interlocked.Increment(ref _other);
-    public void Touch(int pointer, TouchPhase phase, double u, double v, double pressure) => Interlocked.Increment(ref _other);
+    public void Touch(int pointer, TouchPhase phase, double u, double v, double pressure)
+    {
+        Interlocked.Increment(ref _other);
+        if (phase != TouchPhase.Move) Note(100 + pointer, "touch " + pointer, phase == TouchPhase.Down);
+    }
     public void Gamepad(int pad, in PadState state) => Interlocked.Increment(ref _other);
-    public void ReleaseAll() { }
+    public void ReleaseAll()
+    {
+        lock (_since) if (_since.Count > 0) Console.WriteLine($"input RELEASED BY THE HOST while held: {string.Join(", ", _since.Select(p => $"{p.Key} after {_clock.Elapsed.TotalSeconds - p.Value:0.00} s"))}");
+        lock (_since) _since.Clear();
+    }
     public void Dispose() { }
     public override string ToString() => $"moves {_moves} keys {_keys} buttons {_buttons} other {_other}";
 }

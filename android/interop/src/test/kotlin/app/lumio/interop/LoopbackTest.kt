@@ -192,6 +192,7 @@ class LoopbackTest {
         val w = watch(node("访客", null), first)
         pair(w, first)
         until("streaming") { w.video.frames > 30 }
+        w.session.setMuteHost(true)
         // The process dies: sockets close without a word of goodbye.
         val server = LumioNode::class.java.getDeclaredField("server").apply { isAccessible = true }.get(first) as java.net.ServerSocket
         server.close()
@@ -199,11 +200,13 @@ class LoopbackTest {
         c.close("cable pulled")
         until("reconnecting") { w.state.phase == SessionPhase.RECONNECTING }
         until("old session is gone") { first.host.value.viewers.isEmpty() }
-        val second = node("主机", FakeSource(), dir, port).apply { start(); setHosting(true) }
+        val again = FakeSource()
+        val second = node("主机", again, dir, port).apply { start(); setHosting(true) }
         val seen = w.video.frames
         until("streaming again", 15) { w.state.phase == SessionPhase.STREAMING && w.video.frames > seen + 30 }
         assertEquals(emptyList<String>(), w.video.errors)
         assertEquals(listOf("访客"), second.host.value.viewers)
+        until("the host is muted again") { again.speakerMuted }
         w.session.close()
     }
 

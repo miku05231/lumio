@@ -193,6 +193,15 @@ class ViewerSession internal constructor(
         )
         val started = await(30_000, "started")
         begin(started)
+        // A new connection starts with everything off on the other side.
+        synchronized(wishes) {
+            val wish = _state.value
+            if (wish.viewOnly) c.send("set", "viewOnly" to true)
+            if (wish.controlling && !wish.watching) {
+                if (wish.muteHost) c.send("set", "muteHost" to true)
+                if (wish.lockOnEnd) c.send("set", "lockOnEnd" to true)
+            }
+        }
         everStreamed = true
         onStreaming()
         stream(c)
@@ -305,7 +314,7 @@ class ViewerSession internal constructor(
                     video.configure(f)
                     media?.setTiming(connection?.rttUs ?: 0, f.fps)
                 }
-                _state.update { it.copy(format = f, displayId = m.str("displayId") ?: it.displayId) }
+                _state.update { it.copy(format = f, displayId = m.str("displayId") ?: it.displayId, caps = m.obj("caps")?.let(RemoteCaps::of) ?: it.caps) }
             }
             "displays" -> _state.update { it.copy(displays = DisplayInfo.listOf(m.list("displays").ifEmpty { m.list("list") })) }
             "cursor" -> hooks.onCursor(
@@ -377,27 +386,27 @@ class ViewerSession internal constructor(
         if (s.phase == SessionPhase.STREAMING && s.caps.clipboard && !s.viewOnly && !s.watching) sendImage(c, png)
     }
 
+    /** A wish and the message about it belong together, also while a reconnect sends all of them again. */
+    private val wishes = Any()
+
     /** Blocks input and clipboard while the picture goes on. */
     fun setViewOnly(on: Boolean) {
         if (on) releaseAll()
-        _state.update { it.copy(viewOnly = on) }
-        connection?.send("set", "viewOnly" to on)
+        synchronized(wishes) { _state.update { it.copy(viewOnly = on) }; connection?.send("set", "viewOnly" to on) }
     }
 
     /** Keeps the local speakers of the host silent while its sound still reaches this viewer. */
     fun setMuteHost(on: Boolean) {
         val s = _state.value
         if (!s.controlling || s.watching) return
-        _state.update { it.copy(muteHost = on) }
-        connection?.send("set", "muteHost" to on)
+        synchronized(wishes) { _state.update { it.copy(muteHost = on) }; connection?.send("set", "muteHost" to on) }
     }
 
     /** Asks the host to lock when this viewer's session ends, if it allows power actions. */
     fun setLockOnEnd(on: Boolean) {
         val s = _state.value
         if (!s.controlling || s.watching) return
-        _state.update { it.copy(lockOnEnd = on) }
-        connection?.send("set", "lockOnEnd" to on)
+        synchronized(wishes) { _state.update { it.copy(lockOnEnd = on) }; connection?.send("set", "lockOnEnd" to on) }
     }
 
     fun setBitrate(kbps: Int) {

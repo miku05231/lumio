@@ -30,7 +30,7 @@ class SettingsPersistenceTest {
         val parsed = AppSettings.of(
             mapOf(
                 "fps" to 999, "pointerSpeed" to 9.0, "theme" to "neon", "codec" to "vp9",
-                "castFps" to 3, "bitrateKbps" to -4, "castSize" to 720,
+                "castMaxFps" to 3, "bitrateKbps" to -4, "castMaxSize" to 720,
             ),
         )
 

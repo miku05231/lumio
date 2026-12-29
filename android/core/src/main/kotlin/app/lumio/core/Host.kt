@@ -77,7 +77,7 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
         val request = StreamRequest(
             if (start.str("mode") == "extend") StreamMode.EXTEND else StreamMode.MIRROR,
             start.str("displayId"),
-            (start.int("width") ?: 1920).coerceIn(160, 7680), (start.int("height") ?: 1080).coerceIn(160, 7680),
+            edge(start.int("width")), edge(start.int("height")),
             (start.int("fps") ?: 60).coerceIn(10, 240), (start.int("bitrateKbps") ?: 0).coerceIn(0, 500_000),
             start.list("codecs").mapNotNull { VideoCodec.of(it as? String) }.ifEmpty { listOf(VideoCodec.H264) },
             start.bool("audio") ?: true, (start.int("maxDatagram") ?: DEFAULT_MAX_DATAGRAM).coerceIn(576, 1472),
@@ -149,6 +149,9 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
             node.updateHost()
         }
     }
+
+    /** 0 stands for the size of the screen itself. */
+    private fun edge(v: Int?): Int = if (v == null || v <= 0) 0 else v.coerceIn(160, 7680)
 
     private fun capsFor(peer: HostPeer): RemoteCaps {
         val base = source.caps()
@@ -263,6 +266,12 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
     }
 
     override fun onFault(message: String) = endAll(message)
+
+    /** Tells the viewers that something became possible or impossible, such as control of this device. */
+    fun refreshCaps() {
+        val f = format ?: return
+        for (p in peers) p.connection.send(mapOf("t" to "config", "caps" to capsFor(p).toJson()) + describe(f, p))
+    }
 
     /** Losses of several viewers become one request, not one key frame each. */
     fun requestKeyFrame() {

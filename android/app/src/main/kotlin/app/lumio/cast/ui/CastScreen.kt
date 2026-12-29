@@ -44,6 +44,7 @@ fun CastScreen(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
     onOpenSettings: (() -> Unit)? = null,
+    fullControl: Boolean = false,
 ) {
     val colors = LocalLumioColors.current
     val typo = MaterialTheme.typography
@@ -64,10 +65,12 @@ fun CastScreen(
                 Column {
                     Box(Modifier.fillMaxWidth().height(if (short) 148.dp else 252.dp).background(Color(0xFF0B1718))) {
                         val artScale = if (short) 0.76f else if (largeText) 0.80f else 1f
+                        // A long name needs the room beside the phone as well.
+                        val aside = !wide && deviceName.sumOf { c -> if (c.code < 0x2E80) 1L else 2L } > 11
                         LitPhone(
                             casting,
-                            Modifier.align(if (largeText) Alignment.TopEnd else Alignment.Center)
-                                .padding(end = if (largeText) 18.dp else 0.dp, top = if (largeText) 22.dp else 0.dp)
+                            Modifier.align(if (largeText) Alignment.TopEnd else if (aside) Alignment.CenterEnd else Alignment.Center)
+                                .padding(end = if (largeText) 18.dp else if (aside) 22.dp else 0.dp, top = if (largeText) 22.dp else 0.dp)
                                 .graphicsLayer { scaleX = artScale; scaleY = artScale },
                         )
                         Row(
@@ -84,7 +87,7 @@ fun CastScreen(
                                 style = typo.titleMedium.copy(color = Color(0xFFE9F3F2)),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = if (largeText) Modifier.fillMaxWidth(0.62f) else Modifier,
+                                modifier = if (largeText) Modifier.fillMaxWidth(0.62f) else if (aside) Modifier.fillMaxWidth(0.55f) else Modifier,
                             )
                             Text(
                                 when {
@@ -192,7 +195,17 @@ fun CastScreen(
                         onChange = onToggleControl,
                         leading = { IconBadge(Icons.Rounded.TouchApp, if (settings.allowControl) colors.teal else colors.inkSoft, 40.dp) },
                     )
-                    if (settings.allowControl) {
+                    if (settings.allowControl && fullControl) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.tealWash).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.CheckCircle, null, tint = colors.teal, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("完整控制已开启", style = typo.bodyMedium.copy(color = colors.ink, fontWeight = FontWeight.Medium))
+                                Text("手势实时跟手，所有应用都能操作。手机重启后要在电脑上重新开启。", style = typo.bodySmall.copy(color = colors.inkSoft))
+                            }
+                        }
+                    } else if (settings.allowControl) {
                         Spacer(Modifier.height(6.dp))
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (accessibilityEnabled) colors.tealWash else colors.surfaceHigh).padding(12.dp),
@@ -216,6 +229,8 @@ fun CastScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text("权限可随时在这里或系统设置里关闭；关闭后立刻退回只读。", style = typo.bodySmall.copy(color = colors.inkFaint))
+                        Spacer(Modifier.height(4.dp))
+                        Text("微信、QQ 等应用不接受这种方式的点击。用数据线连着电脑时，可以在电脑端的“更多”里开启“完整控制”。", style = typo.bodySmall.copy(color = colors.inkFaint))
                     } else if (accessibilityEnabled) {
                         Spacer(Modifier.height(4.dp))
                         Text("系统“远程控制”服务当前已开启，但上方开关关闭，观看者仍只能观看。", style = typo.bodySmall.copy(color = colors.inkFaint))
@@ -230,7 +245,7 @@ fun CastScreen(
                     ActionRow(
                         icon = Icons.Rounded.Tune,
                         title = "共享画质与声音",
-                        subtitle = "${settings.castSize}p · ${settings.castFps} fps · ${if (settings.castAudio) "包含系统声音" else "不共享声音"}",
+                        subtitle = "${if (settings.castSize > 0) "最高 ${settings.castSize}p" else "画质跟随观看端"} · ${if (settings.castFps > 0) "最高 ${settings.castFps} fps · " else ""}${if (settings.castAudio) "包含系统声音" else "不共享声音"}",
                         onClick = onOpenSettings,
                         chevron = false,
                     )

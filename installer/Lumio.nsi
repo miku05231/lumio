@@ -1,4 +1,4 @@
-﻿; Lumio 流光 — per-user installer (NSIS 3, Unicode, Simplified Chinese).
+; Lumio 流光 — per-user installer (NSIS 3, Unicode, Simplified Chinese).
 ;
 ; Build with tools\build-installer.ps1. The payload is dist\win-x64 made by tools\publish-windows.ps1.
 ; The install folder is always an application-owned "Lumio" subfolder of the folder the user chose, so that
@@ -12,7 +12,7 @@ Unicode true
 !include "nsDialogs.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !define VERSION "1.1.0"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "..\dist\Lumio-${VERSION}-win-x64-setup.exe"

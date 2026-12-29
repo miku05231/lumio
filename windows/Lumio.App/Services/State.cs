@@ -25,6 +25,8 @@ public sealed class UiState
     /// <summary>Small window opacity from 0.3 to 1.</summary>
     public double SmallOpacity { get; set; } = 1;
     public Placement? SmallPlacement { get; set; }
+    /// <summary>Phones, by device id, for which full control was switched on; it is started again with each session.</summary>
+    public HashSet<string> FullControl { get; set; } = [];
     /// <summary>Address of the update feed; empty until the person sets one.</summary>
     public string UpdateFeed { get; set; } = "";
 }

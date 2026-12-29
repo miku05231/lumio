@@ -71,6 +71,13 @@ class InputEncoder(private val wake: () -> Unit) {
     private val pads = arrayOfNulls<PadState>(16)
     private var padsDirty = 0
 
+    private val held = HashSet<Int>()
+
+    /** True while a button, key, finger or stick is held: the host must hear from us often, or it lets go. */
+    val holding: Boolean get() = synchronized(lock) { held.isNotEmpty() } || padHeld
+
+    private fun hold(what: Int, down: Boolean) { synchronized(lock) { if (down) held.add(what) else held.remove(what) } }
+
     private inline fun discrete(kind: Int, fill: ByteArray.(Int) -> Unit) {
         synchronized(lock) {
             val size = InputKind.size(kind)
@@ -101,6 +108,7 @@ class InputEncoder(private val wake: () -> Unit) {
     }
 
     fun button(button: Int, down: Boolean, x: Int = 65535, y: Int = 65535) = discrete(InputKind.BUTTON) {
+        hold(button, down)
         this[it] = button.toByte()
         this[it + 1] = if (down) 1 else 0
         putU16(it + 2, x)
@@ -113,12 +121,14 @@ class InputEncoder(private val wake: () -> Unit) {
     }
 
     fun key(virtualKey: Int, scanCode: Int, down: Boolean) = discrete(InputKind.KEY) {
+        hold(1000 + virtualKey, down)
         putU16(it, virtualKey)
         putU16(it + 2, scanCode)
         this[it + 4] = if (down) 1 else 0
     }
 
     fun touch(pointer: Int, phase: TouchPhase, x: Int, y: Int, pressure: Int) = discrete(InputKind.TOUCH) {
+        hold(-1 - pointer, phase == TouchPhase.DOWN || phase == TouchPhase.MOVE)
         this[it] = pointer.toByte()
         this[it + 1] = phase.ordinal.toByte()
         putU16(it + 2, x.coerceIn(0, 65535))
@@ -144,6 +154,7 @@ class InputEncoder(private val wake: () -> Unit) {
             pads.fill(null)
             padsDirty = 0
             absolute = false
+            held.clear()
         }
         discrete(InputKind.RELEASE_ALL) {}
     }

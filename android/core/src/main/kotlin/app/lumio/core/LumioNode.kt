@@ -44,6 +44,9 @@ class LumioNode(
     internal val tls = Tls(identity, provider)
     private val discovery = Discovery(::announcement, discoveryPort) { publishDevices() }
     private val hub = source?.let { HostHub(this, it) }
+
+    /** What this device lets a viewer do has changed during a session. */
+    fun refreshCaps() { hub?.refreshCaps() }
     private val gate = PairingGate()
 
     private val _devices = MutableStateFlow<List<RemoteDevice>>(emptyList())

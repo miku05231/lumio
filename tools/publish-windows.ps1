@@ -5,7 +5,8 @@
 # output. Debug symbols are stripped; every output file is searched for the name of this user and for paths of this
 # machine. The script stops before the zip is made when the app does not build or a check fails.
 #
-# Usage: pwsh -NoProfile -File tools\publish-windows.ps1
+# Usage: pwsh -NoProfile -File tools\publish-windows.ps1 [-Folder win-x64-next]   another folder below dist while the usual one is in use
+param([ValidatePattern('^[\w-]+$')][string]$Folder = 'win-x64')
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -17,10 +18,10 @@ function Fail([string]$message) {
 }
 
 $props = Get-Content (Join-Path $root 'windows\Directory.Build.props') -Raw -Encoding UTF8
-$version = '1.0.0'
+$version = '1.1.0'
 if ($props -match '<Version>([^<]+)</Version>') { $version = $Matches[1].Trim() }
 $dist = Join-Path $root 'dist'
-$outDir = Join-Path $dist 'win-x64'
+$outDir = Join-Path $dist $Folder
 $zipPath = Join-Path $dist ("Lumio-$version-win-x64.zip")
 $artifacts = Join-Path $root '.work\art\net'
 $stageRoot = Join-Path $root '.work\tmp\net-publish'
@@ -76,6 +77,14 @@ $vddFiles = @(Get-ChildItem -LiteralPath $vdd -File)
 foreach ($f in $vddFiles) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path (Join-Path $publishDir 'vdd') $f.Name) -Force }
 foreach ($required in @('MttVDD.dll', 'MttVDD.inf', 'MttVDD.cat', 'nefconw.exe', 'LICENSE.txt', 'LICENSE-nefcon.txt')) {
     if (-not (Test-Path (Join-Path (Join-Path $publishDir 'vdd') $required))) { Fail "the vendor driver package is incomplete: vdd\$required is missing" }
+}
+
+# adb, which starts the helper for full control on a phone (Apache 2.0, licence text beside it).
+$adb = Join-Path $root 'runtime\adb'
+New-Item -ItemType Directory -Path (Join-Path $publishDir 'adb') -Force | Out-Null
+foreach ($required in @('adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll', 'NOTICE.txt')) {
+    if (-not (Test-Path (Join-Path $adb $required))) { Fail "runtime\adb\$required is missing (copy it from the Android platform-tools)" }
+    Copy-Item -LiteralPath (Join-Path $adb $required) -Destination (Join-Path (Join-Path $publishDir 'adb') $required) -Force
 }
 
 # The licence travels with the program.

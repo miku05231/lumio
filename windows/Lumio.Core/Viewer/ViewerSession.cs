@@ -154,7 +154,7 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
                 link.StartKeepAlive(_ctx.Timings.Silence);
                 return await StreamAsync(link, ct).ConfigureAwait(false);
             }
-            finally { _link = null; }
+            finally { lock (_wishGate) { _link = null; _begun = false; } }
         }
     }
 
@@ -261,11 +261,13 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
                         Raise();
                         break;
                     case ConfigMsg c when ReadFormat(c) is { } f:
+                        // News about what is allowed must not make the decoder start again.
+                        bool samePicture = c.Caps != null && c.FirstFrame == null && Format is { } old && (old.Codec, old.Width, old.Height, old.Fps) == (f.Codec, f.Width, f.Height, f.Fps);
                         Format = f;
                         if (c.Caps != null) _caps = c.Caps;
                         lock (_wishGate)
                             if (_request.Mode == StreamMode.Mirror && c.DisplayId is { Length: > 0 and < 256 } id) _request = _request with { DisplayId = id };
-                        _media?.Reconfigure(f, c.FirstFrame);
+                        if (!samePicture) _media?.Reconfigure(f, c.FirstFrame);
                         Raise();
                         break;
                     case FailedMsg f: return new SessionEnd(TextRules.Clean(f.Message, 200, "对方无法开始投屏"), false);
@@ -323,6 +325,14 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
         _relative = false;
         _media = media;
         if (_privacy) link.Post(new PrivacyMsg { On = true });
+        // A new connection starts with everything off on the other side.
+        lock (_wishGate)
+        {
+            _begun = true;
+            if (_viewOnly) link.Post(new SetMsg { ViewOnly = true });
+            if (_muteHost) link.Post(new SetMsg { MuteHost = true });
+            if (_lockOnEnd) link.Post(new SetMsg { LockOnEnd = true });
+        }
     }
 
     void CloseMedia()
@@ -530,11 +540,14 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
 
     // ------------------------------------------------------------------------------------------- watching, view only, mute, lock
 
-    public void SetViewOnly(bool on) => _link?.Post(new SetMsg { ViewOnly = on });
+    // Kept here: before the stream has started there is nobody to tell, and a reconnect needs them again.
+    bool _viewOnly, _muteHost, _lockOnEnd, _begun;
 
-    public void SetMuteHost(bool on) => _link?.Post(new SetMsg { MuteHost = on });
+    public void SetViewOnly(bool on) { lock (_wishGate) { _viewOnly = on; if (_begun) _link?.Post(new SetMsg { ViewOnly = on }); } }
 
-    public void SetLockOnEnd(bool on) => _link?.Post(new SetMsg { LockOnEnd = on });
+    public void SetMuteHost(bool on) { lock (_wishGate) { _muteHost = on; if (_begun) _link?.Post(new SetMsg { MuteHost = on }); } }
+
+    public void SetLockOnEnd(bool on) { lock (_wishGate) { _lockOnEnd = on; if (_begun) _link?.Post(new SetMsg { LockOnEnd = on }); } }
 
     public async ValueTask DisposeAsync()
     {

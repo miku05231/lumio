@@ -95,6 +95,20 @@ class InputTest {
         assertEquals(listOf("k1true", "k4true", "k5true", "k9true"), target.events)
     }
 
+    @Test fun knowsWhatIsHeld() {
+        val e = InputEncoder { }
+        assertEquals(false, e.holding)
+        e.button(1, true); e.touch(0, TouchPhase.DOWN, 1, 1, 1); e.touch(0, TouchPhase.MOVE, 2, 2, 1)
+        assertEquals(true, e.holding)
+        e.button(1, false)
+        assertEquals(true, e.holding)
+        e.touch(0, TouchPhase.UP, 2, 2, 0)
+        assertEquals(false, e.holding)
+        e.key(65, 0, true); e.touch(1, TouchPhase.DOWN, 1, 1, 1)
+        e.releaseAll()
+        assertEquals(false, e.holding)
+    }
+
     @Test fun silenceReleasesEverything() {
         val target = Recorder()
         val decoder = InputDecoder(target)

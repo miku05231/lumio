@@ -308,6 +308,7 @@ public sealed partial class SessionView : UserControl
         if (!Leaving) { _surface.Focus(FocusState.Programmatic); if (!_restarting) _dock.Peek(); }
         _restarting = false;
         Refresh();
+        if (Controller.IsPhone && Controller.Device?.Id is { } id && _hub.Store.Value.FullControl.Contains(id)) EnableFullControlAsync(true).Watch("full control");
     }
 
     private void ShowStill()
@@ -322,6 +323,17 @@ public sealed partial class SessionView : UserControl
             _idle.Visibility = _idleFrom.Visibility = Visibility.Collapsed;
         }
         Moves.Fade(_surface, 0);
+    }
+
+    /// <summary>Starts the helper on the phone and remembers the wish for the next sessions.</summary>
+    internal async Task<PhoneControl.Result> EnableFullControlAsync(bool quiet = false)
+    {
+        var c = Controller;
+        var r = await PhoneControl.EnableAsync(c.Device?.Address, !quiet);
+        if (r.Ok && c.Device?.Id is { } id && _hub.Store.Value.FullControl.Add(id)) _hub.Store.Touch();
+        if (_released || Leaving || c != Controller) return r;
+        if (!quiet) Say(r.Message);
+        return r;
     }
 
     /// <summary>The window takes the shape of the picture, once per shape.</summary>

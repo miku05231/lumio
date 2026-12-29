@@ -63,7 +63,7 @@ private fun <T> ChoiceSettingRow(title: String, subtitle: String?, value: T, opt
         ChoiceDialog(title, options, value, onSelect = { open = false; onSelect(it) }, onDismiss = { open = false })
     }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 11.dp, horizontal = 2.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -124,8 +124,8 @@ fun SettingsScreen(
     val resolutionOptions = listOf(-1 to "跟随对方屏幕", 0 to "跟随本机屏幕", 720 to "720p", 1080 to "1080p", 1440 to "1440p", 2160 to "2160p")
     val codecOptions = listOf<Pair<VideoCodec?, String>>(null to "自动选择", VideoCodec.H264 to "H.264 · 兼容性最好", VideoCodec.HEVC to "H.265 / HEVC · 更省流量", VideoCodec.AV1 to "AV1 · 最新设备")
     val pointerOptions = listOf(0.6f to "慢", 0.8f to "稍慢", 1f to "标准", 1.3f to "稍快", 1.6f to "快")
-    val castFpsOptions = listOf(30 to "30 fps", 60 to "60 fps", 120 to "120 fps")
-    val castSizeOptions = listOf(720 to "720p · 省流量", 1080 to "1080p · 推荐", 1440 to "1440p · 清晰", 2160 to "2160p · 原始")
+    val castFpsOptions = listOf(0 to "跟随观看端", 30 to "30 fps", 60 to "60 fps", 90 to "90 fps", 120 to "120 fps")
+    val castSizeOptions = listOf(0 to "跟随观看端", 720 to "720p · 省流量", 1080 to "1080p", 1440 to "1440p")
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = maxWidth >= 720.dp
@@ -267,13 +267,13 @@ fun SettingsScreen(
                     CardDivider()
                     SettingSwitchRow(
                         title = "共享系统声音",
-                        description = "投屏时把媒体播放的声音一起传给观看者。",
+                        description = "投屏时把媒体播放的声音一起传给观看者。下次投屏生效。",
                         checked = settings.castAudio, onChange = { onChange(settings.copy(castAudio = it)) },
                     )
                     CardDivider()
-                    ChoiceSettingRow("投屏帧率", "你向外投屏时的画面流畅度。", settings.castFps, castFpsOptions) { v -> onChange(settings.copy(castFps = v)) }
+                    ChoiceSettingRow("投屏帧率上限", "观看端要求更高时，也不会超过这个数。下次投屏生效。", settings.castFps, castFpsOptions) { v -> onChange(settings.copy(castFps = v)) }
                     CardDivider()
-                    ChoiceSettingRow("投屏画质", "按最长边计算；过高时系统会自动降到本机屏幕大小。", settings.castSize, castSizeOptions) { v -> onChange(settings.copy(castSize = v)) }
+                    ChoiceSettingRow("投屏画质上限", "按屏幕短边计算，不会放大画面。下次投屏生效。", settings.castSize, castSizeOptions) { v -> onChange(settings.copy(castSize = v)) }
                 }
                 Spacer(Modifier.height(18.dp))
                 SectionTitle("关于")
