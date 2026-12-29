@@ -55,7 +55,7 @@ public interface IVideoSource : IDisposable
     void RequestKeyFrame();
     void SetBitrate(int kbps);
     void SetFps(int fps);
-    /// <summary>False: the viewer draws the pointer itself from CursorChanged.</summary>
+    /// <summary>False: the viewer draws its own pointer from CursorChanged, and only a pointer that is moved at this computer is painted.</summary>
     void SetCursorInPicture(bool on);
 }
 

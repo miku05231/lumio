@@ -37,6 +37,8 @@ internal sealed class VideoSource : IVideoSource
     internal int CapturedPictures => _pipeline?.Capture.Version ?? 0;
     /// <summary>The pointer state the capture has now, for the bench.</summary>
     internal PointerState CurrentPointer => _pipeline?.Capture.Pointer ?? default;
+    /// <summary>Whether the pointer was painted into the last picture, for the bench.</summary>
+    internal bool PointerShown { get; private set; }
 
     public VideoSource(DisplayInfo display, VideoFormat wanted, EncoderTuning? tuning = null, string? forcedEncoder = null)
     {
@@ -232,6 +234,7 @@ internal sealed class VideoSource : IVideoSource
         capture.Start();
         ReadOnlySpan<nint> handles = [capture.Changed.SafeWaitHandle.DangerousGetHandle(), _wake.SafeWaitHandle.DangerousGetHandle()];
         int sentVersion = 0, sentPointer = 0;
+        var shown = false; // the last picture has a pointer in it
         long due = 0, lastSent = 0, lastChange = Clock.Now, lastRetune = 0;
         GpuPicture? held = null;
         long heldTicks = 0;
@@ -255,9 +258,9 @@ internal sealed class VideoSource : IVideoSource
 
             var pointer = capture.Pointer;
             ReportPointer(pointer);
-            var drawPointer = _pointerInPicture;
+            var drawPointer = _pointerInPicture || pointer.ByHand;
             var newPicture = capture.Version != sentVersion;
-            var pending = newPicture || drawPointer && pointer.Version != sentPointer && capture.Version > 0;
+            var pending = newPicture || (drawPointer ? pointer.Version != sentPointer : shown) && capture.Version > 0;
             var key = Volatile.Read(ref _keyRequested) != 0;
 
             long wait;
@@ -298,6 +301,7 @@ internal sealed class VideoSource : IVideoSource
                 var drawn = drawPointer && pointer is { Visible: true, Image: not null } && p.Pointer.Draw(held, pointer.Image, pointer.X, pointer.Y);
                 p.Converter.Convert(held, luma, chroma);
                 if (drawn) p.Pointer.Erase(held);
+                PointerShown = shown = drawn;
             }
 
             var rendered = Clock.Now;

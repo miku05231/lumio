@@ -6,7 +6,8 @@ using DxgiResult = Vortice.DXGI.ResultCode;
 
 namespace Lumio.Media;
 
-internal readonly record struct PointerState(PointerImage? Image, bool Visible, int X, int Y, int Version);
+/// <param name="ByHand">Moved last by somebody at this computer and not by a viewer.</param>
+internal readonly record struct PointerState(PointerImage? Image, bool Visible, int X, int Y, int Version, bool ByHand);
 
 /// <summary>
 /// Desktop Duplication of one output on its own thread. The newest desktop is always kept in one of three
@@ -266,7 +267,7 @@ internal sealed class DesktopCapture : IDisposable
                         _pointer = _pointer with
                         {
                             Visible = visible, X = visible ? p.Position.X : _pointer.X, Y = visible ? p.Position.Y : _pointer.Y,
-                            Version = _pointer.Version + 1
+                            Version = _pointer.Version + 1, ByHand = PointerOwner.MovedByHand(Clock.Now)
                         };
                         changed = true;
                     }

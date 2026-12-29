@@ -172,6 +172,7 @@ public sealed unsafe class InputSink : IInputSink
         lock (_gate)
         {
             if (_disposed || !TryLocate(u, v, out var x, out var y)) return;
+            PointerOwner.Injected();
             _touch.Apply(pointer, phase, x, y, pressure);
         }
     }
@@ -215,6 +216,7 @@ public sealed unsafe class InputSink : IInputSink
 
     private void Mouse(int x, int y, int data, uint flags)
     {
+        if ((flags & MouseMove) != 0) PointerOwner.Injected();
         var i = new Input { Type = 0 };
         i.Mouse = new MouseInput { X = x, Y = y, Data = data, Flags = flags };
         Send(&i, 1);

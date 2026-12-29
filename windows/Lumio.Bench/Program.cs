@@ -31,6 +31,7 @@ object? result = options.Command switch
     "mute" => MuteCommand.Run(options),
     "bookkeeping" => DisplayBookkeepingCommand.Run(options),
     "probe" => ProbeCommand.Run(options),
+    "owner" => OwnerCommand.Run(options),
     "updates" => UpdatesCommand.Run(options),
     _ => null
 };
@@ -50,6 +51,7 @@ if (result == null)
           mute     [--verbose]             host speakers muted while loopback capture still hears the sound, restored afterwards
           bookkeeping                      virtual display leases and layout restore with a fake driver and topology writer; layout file round trip on the real layout
           probe                            choice of encoders when the test process crashes, hangs or cannot start (simulated)
+          owner    [--seconds 20] [--save frame.png]   is the pointer in the picture while the mouse is moved by hand; moves nothing itself
           updates  [--what static|slow|pointer] [--seconds n] [--decode-delay ms] [--moves n]   static repeats, slow consumer, pointer-only updates
         """);
     return 2;
