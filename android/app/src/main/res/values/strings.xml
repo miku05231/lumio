@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">流光</string>
+    <string name="accessibility_label">流光远程控制</string>
+    <string name="accessibility_description">允许已配对的电脑在你主动开启“允许控制”后，在本机执行点击、拖动、滚动、返回、主页、最近任务、通知、锁屏和文字输入。服务默认关闭，不会读取或上传屏幕内容。</string>
+    <string name="cast_channel">投屏与传输</string>
+    <string name="cast_channel_description">正在投屏或传输文件时显示</string>
+</resources>

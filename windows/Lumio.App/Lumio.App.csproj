@@ -1,0 +1,76 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Lumio.App</RootNamespace>
+    <AssemblyName>Lumio</AssemblyName>
+    <Product>Lumio 流光</Product>
+    <AssemblyTitle>Lumio 流光</AssemblyTitle>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\lumio.ico</ApplicationIcon>
+    <SelfContained>true</SelfContained>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <EnableMsixTooling>false</EnableMsixTooling>
+    <EnablePriGenTooling>false</EnablePriGenTooling>
+    <EnableCoreMrtTooling>false</EnableCoreMrtTooling>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <TieredCompilation>true</TieredCompilation>
+    <RealCore Condition="'$(RealCore)'==''">false</RealCore>
+    <!-- The build machines are offline; the vulnerability feed cannot be reached and its audit warning is not actionable here. -->
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RealCore)'=='true'">
+    <DefineConstants>$(DefineConstants);REAL_CORE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\lumio.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\lumio-256.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Demo\Desktop.hlsl" LogicalName="Desktop.hlsl" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250602001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Lumio.Contracts\Lumio.Contracts.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RealCore)'=='true'">
+    <ProjectReference Include="..\Lumio.Core\Lumio.Core.csproj" />
+    <ProjectReference Include="..\Lumio.Media\Lumio.Media.csproj" />
+  </ItemGroup>
+
+  <!-- Without PRI tooling the controls resources must carry the default name to be found by an unpackaged app. -->
+  <Target Name="CopyWinUIResourcesPri" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetDir)Microsoft.UI.Xaml.Controls.pri" DestinationFiles="$(TargetDir)resources.pri" Condition="Exists('$(TargetDir)Microsoft.UI.Xaml.Controls.pri')" />
+  </Target>
+
+  <Target Name="CopyRuntimeFiles" AfterTargets="Build" Condition="'$(RealCore)'=='true'">
+    <ItemGroup><LumioFfmpeg Include="$(RuntimeRoot)ffmpeg\*.dll" /></ItemGroup>
+    <Copy SourceFiles="@(LumioFfmpeg)" DestinationFolder="$(TargetDir)ffmpeg" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- Optional virtual display driver package (runtime\vdd), installed only on the user's request. -->
+  <Target Name="CopyDriverFiles" AfterTargets="Build">
+    <ItemGroup><LumioVdd Include="$(RuntimeRoot)vdd\*" /></ItemGroup>
+    <Copy SourceFiles="@(LumioVdd)" DestinationFolder="$(TargetDir)vdd" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="FinalizePublish" AfterTargets="Publish">
+    <ItemGroup>
+      <LumioXbf Include="$(TargetDir)**\*.xbf" />
+      <LumioFfmpegOut Include="$(RuntimeRoot)ffmpeg\*.dll" Condition="'$(RealCore)'=='true'" />
+      <LumioVddOut Include="$(RuntimeRoot)vdd\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(LumioXbf)" DestinationFiles="@(LumioXbf->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(LumioFfmpegOut)" DestinationFolder="$(PublishDir)ffmpeg" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(LumioVddOut)" DestinationFolder="$(PublishDir)vdd" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetDir)Microsoft.UI.Xaml.Controls.pri" DestinationFiles="$(PublishDir)resources.pri" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)Microsoft.UI.Xaml.Controls.pri')" />
+  </Target>
+</Project>

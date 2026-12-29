@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lumio.Core\Lumio.Core.csproj" />
+    <ProjectReference Include="..\Lumio.Media\Lumio.Media.csproj" />
+  </ItemGroup>
+  <Target Name="CopyFfmpeg" AfterTargets="Build;Publish">
+    <ItemGroup><Ff Include="$(RuntimeRoot)ffmpeg\*.dll" /></ItemGroup>
+    <Copy SourceFiles="@(Ff)" DestinationFolder="$(TargetDir)ffmpeg" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(Ff)" DestinationFolder="$(PublishDir)ffmpeg" SkipUnchangedFiles="true" Condition="'$(PublishDir)'!='' and Exists('$(PublishDir)')" />
+  </Target>
+</Project>

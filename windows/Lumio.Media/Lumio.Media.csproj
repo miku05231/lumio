@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
+    <PackageReference Include="Concentus" Version="2.2.2" />
+    <PackageReference Include="Nefarius.ViGEm.Client" Version="1.21.256" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <ProjectReference Include="..\Lumio.Contracts\Lumio.Contracts.csproj" />
+    <InternalsVisibleTo Include="Lumio.Bench" />
+    <InternalsVisibleTo Include="Lumio.Link" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Gpu\Shaders.hlsl" LogicalName="Lumio.Media.Shaders.hlsl" />
+    <Content Include="Vendor\vdd\**" Link="vdd\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

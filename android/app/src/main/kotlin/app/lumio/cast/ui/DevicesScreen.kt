@@ -1,0 +1,188 @@
+package app.lumio.cast.ui
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import app.lumio.cast.ScreenStore
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import app.lumio.core.DeviceKind
+import app.lumio.core.PairingRequest
+import app.lumio.core.RemoteDevice
+
+/** A device: its lit screen, its name, its state. No card around it; the screen is the object. */
+@Composable
+private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, onWatch: (() -> Unit)?, sheet: Modifier) {
+    val colors = LocalLumioColors.current
+    val motion = LocalLumioMotion.current
+    val typo = MaterialTheme.typography
+    val (statusText, statusColor) = when {
+        !device.online -> "离线" to colors.inkFaint
+        device.busy -> "有人正在使用" to colors.coral
+        !device.acceptsSessions -> "在线，没有允许连接" to colors.inkFaint
+        !device.trusted -> "在线，第一次连接要配对" to colors.teal
+        else -> "在线" to colors.teal
+    }
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) motion.pressScale else 1f, motion.press(), label = "screen-press")
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable(source, null, role = Role.Button, onClickLabel = if (device.online) "连接" else null, onClick = onClick)
+            .semantics(mergeDescendants = true) {},
+    ) {
+        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0.5f, 1f) }) {
+            // A screen that has something to show may be larger than one that is still blank.
+            val picture = ScreenStore.of(device.fingerprint)
+            LitScreen(device.kind, picture, device.online, maxWidth, if (picture != null) 236.dp else 156.dp, sheet)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(device.name, style = typo.titleMedium.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(statusColor, 7.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(statusText, style = typo.bodyMedium.copy(color = colors.inkSoft), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (onWatch != null) LumioButton("仅观看", onWatch, primary = false, compact = true)
+        }
+    }
+}
+
+/** Six large digits in two groups, the same picture on both devices. */
+@Composable
+internal fun PairingDigits(code: String, color: Color, modifier: Modifier = Modifier) {
+    val clean = code.trim()
+    Row(modifier.semantics(mergeDescendants = true) { contentDescription = "配对码 " + clean.toList().joinToString(" ") }, verticalAlignment = Alignment.CenterVertically) {
+        for (i in 0 until 6) {
+            if (i == 3) Spacer(Modifier.width(18.dp))
+            Box(Modifier.width(31.dp), contentAlignment = Alignment.Center) {
+                RollingNumber(clean.getOrNull(i)?.toString() ?: "–", style = MaterialTheme.typography.headlineLarge.copy(fontSize = 40.sp, lineHeight = 48.sp, letterSpacing = 0.sp), color = color)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) -> Unit) {
+    val colors = LocalLumioColors.current
+    val typo = MaterialTheme.typography
+    Dialog(onDismissRequest = { onAnswer(false) }) {
+        FloatingSurface(shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("${request.deviceName} 想连接", style = typo.headlineMedium.copy(color = colors.ink), textAlign = TextAlign.Center)
+                Spacer(Modifier.height(20.dp))
+                PairingDigits(request.code, colors.ink)
+                Spacer(Modifier.height(16.dp))
+                Text("两边的数字一样，才点允许。以后这台设备连接时不再询问。", style = typo.bodyMedium.copy(color = colors.inkSoft), textAlign = TextAlign.Center)
+                Spacer(Modifier.height(24.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LumioButton("拒绝", { onAnswer(false) }, Modifier.weight(1f), primary = false)
+                    LumioButton("允许", { onAnswer(true) }, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 设备: nearby screens. Tapping a trusted device starts a session; an untrusted one confirms first.
+ * The host's incoming pairing request is answered with the same six-digit comparison.
+ */
+@Composable
+fun DevicesScreen(
+    devices: List<RemoteDevice>,
+    localDeviceId: String? = null,
+    pairingRequest: PairingRequest? = null,
+    discovering: Boolean = false,
+    onRefresh: () -> Unit = {},
+    onConnect: (RemoteDevice) -> Unit = {},
+    onWatch: (RemoteDevice) -> Unit = {},
+    onAnswerPairing: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+    sharedModifier: @Composable (RemoteDevice) -> Modifier = { Modifier },
+) {
+    val colors = LocalLumioColors.current
+    val typo = MaterialTheme.typography
+    val sorted = remember(devices, localDeviceId) {
+        // This phone has its own page (投屏); here are only the others.
+        devices.filter { it.id != localDeviceId }.sortedWith(compareByDescending<RemoteDevice> { it.online }.thenByDescending { it.trusted }.thenBy { it.name.lowercase() })
+    }
+    if (pairingRequest != null) {
+        IncomingPairingDialog(pairingRequest, onAnswerPairing)
+    }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wide = maxWidth >= 680.dp
+        val columns = if (maxWidth >= 960.dp) 3 else if (wide) 2 else 1
+        val itemWidth = minOf((maxWidth - 40.dp - 32.dp * (columns - 1)) / columns, 420.dp)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(32.dp),
+            verticalArrangement = Arrangement.spacedBy(32.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = if (wide) 6.dp else 0.dp)) {
+                    PageHeader(
+                        title = "设备",
+                        subtitle = if (discovering && sorted.isNotEmpty()) "正在查找…" else null,
+                        trailing = {
+                            Surface(onClick = onRefresh, shape = RoundedCornerShape(50), color = colors.surface, border = androidx.compose.foundation.BorderStroke(1.dp, colors.line), tonalElevation = 0.dp, shadowElevation = 0.dp) {
+                                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Refresh, "重新发现设备", tint = colors.inkSoft, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            if (sorted.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Box(Modifier.padding(top = 48.dp)) {
+                        EmptyHint(Icons.Rounded.Devices, "正在找同一网络里的设备", "在另一台电脑或手机上打开流光，它会自己出现在这里。")
+                    }
+                }
+            } else {
+                items(sorted, key = { it.id }) { device ->
+                    DeviceItem(
+                        device = device,
+                        maxWidth = itemWidth,
+                        sheet = sharedModifier(device),
+                        // The digits are compared on the way in, inside the growing screen, as on Windows.
+                        onClick = { if (device.online && device.acceptsSessions && !device.busy) onConnect(device) },
+                        onWatch = if (device.trusted && device.online && device.acceptsSessions && device.busy) ({ onWatch(device) }) else null,
+                    )
+                }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+}
