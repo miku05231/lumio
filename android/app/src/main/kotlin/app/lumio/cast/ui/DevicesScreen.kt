@@ -1,5 +1,9 @@
 package app.lumio.cast.ui
 
+import android.os.SystemClock
+import android.view.InputDevice
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -92,13 +96,17 @@ internal fun PairingDigits(code: String, color: Color, modifier: Modifier = Modi
     }
 }
 
+/** A host's question to its person: six digits to compare. Shown over every page, since somebody can ask at any time. */
 @Composable
-private fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) -> Unit) {
+internal fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) -> Unit) {
     val colors = LocalLumioColors.current
     val typo = MaterialTheme.typography
-    Dialog(onDismissRequest = { onAnswer(false) }) {
+    // It may come in the middle of a game: only the two buttons answer, not a press that was meant for something else.
+    val since = remember(request) { SystemClock.uptimeMillis() }
+    fun answer(yes: Boolean) { if (SystemClock.uptimeMillis() - since > 600) onAnswer(yes) }
+    Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
         FloatingSurface(shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.onPreviewKeyEvent { it.nativeKeyEvent.isFromSource(InputDevice.SOURCE_GAMEPAD) }.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("${request.deviceName} 想连接", style = typo.headlineMedium.copy(color = colors.ink), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(20.dp))
                 PairingDigits(request.code, colors.ink)
@@ -106,8 +114,8 @@ private fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) -
                 Text("两边的数字一样，才点允许。以后这台设备连接时不再询问。", style = typo.bodyMedium.copy(color = colors.inkSoft), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(24.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LumioButton("拒绝", { onAnswer(false) }, Modifier.weight(1f), primary = false)
-                    LumioButton("允许", { onAnswer(true) }, Modifier.weight(1f))
+                    LumioButton("拒绝", { answer(false) }, Modifier.weight(1f), primary = false)
+                    LumioButton("允许", { answer(true) }, Modifier.weight(1f))
                 }
             }
         }
@@ -116,13 +124,11 @@ private fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) -
 
 /**
  * 设备: nearby screens. Tapping a trusted device starts a session; an untrusted one confirms first.
- * The host's incoming pairing request is answered with the same six-digit comparison.
  */
 @Composable
 fun DevicesScreen(
     devices: List<RemoteDevice>,
     localDeviceId: String? = null,
-    pairingRequest: PairingRequest? = null,
     discovering: Boolean = false,
     onRefresh: () -> Unit = {},
     onConnect: (RemoteDevice) -> Unit = {},
@@ -130,7 +136,6 @@ fun DevicesScreen(
     /** A sleeping device that a tap may wake. */
     canWake: (RemoteDevice) -> Boolean = { false },
     waking: String? = null,
-    onAnswerPairing: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
     sharedModifier: @Composable (RemoteDevice) -> Modifier = { Modifier },
@@ -140,9 +145,6 @@ fun DevicesScreen(
     val sorted = remember(devices, localDeviceId) {
         // This phone has its own page (投屏); here are only the others.
         devices.filter { it.id != localDeviceId }.sortedWith(compareByDescending<RemoteDevice> { it.online }.thenByDescending { it.trusted }.thenBy { it.name.lowercase() })
-    }
-    if (pairingRequest != null) {
-        IncomingPairingDialog(pairingRequest, onAnswerPairing)
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = maxWidth >= 680.dp

@@ -300,7 +300,12 @@ public sealed class DemoSession : IViewerSession, ISessionExtras
         }
     }
 
-    public SessionStats Sample()
+    /// <summary>Makes the numbers bad, for the advice.</summary>
+    internal Func<SessionStats, SessionStats>? Trouble { get; set; }
+
+    public SessionStats Sample() => Trouble is { } t ? t(Usual()) : Usual();
+
+    private SessionStats Usual()
     {
         double J(double v) => v * (0.85 + 0.3 * _random.NextDouble());
         double host = J(4.6), net = J(1.7), dec = J(2.0), ren = J(3.8);

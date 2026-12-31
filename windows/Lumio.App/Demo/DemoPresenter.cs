@@ -173,6 +173,7 @@ internal sealed class DemoPresenter : IVideoPresenter
 
     public nint SwapChain => _chain.NativePointer;
     public RenderStats Stats => new(2.1, 3.4, _shownFps, 0, true, "D3D11 演示");
+    public bool LowestDelay { get; set; }
     public ScaleMode Scale { get => _scale; set => _scale = value; }
     public int VideoWidth => _scene.Width;
     public int VideoHeight => _scene.Height;

@@ -110,4 +110,42 @@ internal static class Native
     [DllImport("user32.dll")] public static extern int FillRect(nint dc, in RECT r, nint brush);
 
     public static BITMAPINFOHEADER Dib(int w, int h) => new() { Size = 40, Width = w, Height = -h, Planes = 1, BitCount = 32 };
+
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfoW(nint monitor, ref MonitorName info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool EnumDisplaySettingsW(string device, int mode, ref DisplayMode found);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MonitorName
+    {
+        public int Size;
+        public RECT Monitor, Work;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+    }
+
+    /// <summary>DEVMODEW; only the part up to the frequency is of interest, the rest keeps its size.</summary>
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DisplayMode
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+        public ushort SpecVersion, DriverVersion, Size, DriverExtra;
+        public uint Fields;
+        public int X, Y;
+        public uint Orientation, FixedOutput;
+        public short Color, Duplex, YResolution, TrueType, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Form;
+        public ushort LogPixels;
+        public uint BitsPerPixel, Width, Height, Flags, Frequency;
+        public uint IcmMethod, IcmIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+    }
+
+    public static int RefreshRate(nint window)
+    {
+        var info = new MonitorName { Size = Marshal.SizeOf<MonitorName>() };
+        if (!GetMonitorInfoW(MonitorFromWindow(window, 2), ref info)) return 0;
+        var mode = new DisplayMode { Size = (ushort)Marshal.SizeOf<DisplayMode>() };
+        // 0 and 1 mean "the default of the hardware".
+        return EnumDisplaySettingsW(info.Device, -1, ref mode) && mode.Frequency > 1 ? (int)mode.Frequency : 0;
+    }
 }

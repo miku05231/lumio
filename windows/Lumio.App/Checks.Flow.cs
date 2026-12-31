@@ -504,9 +504,14 @@ internal sealed partial class Checks
         view.Controller.SetViewOnly(false);
         view.FireShortcut("fullscreen");
         bool enteredFull = await Eventually(() => view.Chrome.FullScreen != wasFull, 2500);
+        Ok(!view.StripShown, "the title strip goes away in full screen, also in the second session");
         Ok(enteredFull, $"fullscreen shortcut changes Chrome.FullScreen to {view.Chrome.FullScreen}");
         if (enteredFull) { view.FireShortcut("fullscreen"); await Eventually(() => view.Chrome.FullScreen == wasFull, 2500); }
         Ok(view.Chrome.FullScreen == wasFull, "fullscreen shortcut returns to the window");
+        Ok(view.StripShown, "and the title strip comes back");
+        int moves = view.RawMoves;
+        view.Chrome.RaiseRawMouse(1, 0);
+        Ok(view.RawMoves == moves + 1, "the second session gets the movements of a locked mouse, each once");
 
         view.FireShortcut("small");
         await Task.Delay(200);
@@ -636,11 +641,78 @@ internal sealed partial class Checks
             finally { DemoSession.Input -= sink; }
         }
 
+        // picture modes: chosen in a session, kept for this device only
+        string general = _hub.Settings.Resolution;
+        var beforeMode = controller.Session;
+        view.Dock.Open("quality"); await Task.Delay(300);
+        var saver = Tree(view.Dock).OfType<RadioButton>().FirstOrDefault(r => AutomationProperties.GetName(r) == "画质模式 省流量");
+        Ok(saver != null, "quality panel offers the picture modes");
+        if (saver != null)
+        {
+            saver.IsChecked = true;
+            Ok(await Eventually(() => controller.Picture is { Mode: PictureMode.Saver, Resolution: "1920x1080", Fps: 30, BitrateKbps: 6000 }, 1500), $"省流量 is taken over ({controller.Picture})");
+            Ok(_hub.Settings.Resolution == general && _hub.Store.Value.Pictures.Count == 1, "and the general settings stay as they are");
+            Ok(await Eventually(() => controller.Session != null && controller.Session != beforeMode && controller.Phase == SessionPhase.Streaming, 8000), "another resolution starts the stream again");
+            var request = controller.BuildRequest(view.MonitorSize());
+            Ok(request is { Width: 1920, Height: 1080, Fps: 30, BitrateKbps: 6000 }, $"with the new values ({request.Width}×{request.Height}, {request.Fps} fps, {request.BitrateKbps} kbps)");
+            Ok(new SessionController(_hub, "LM-DEM1-0000", StreamMode.Mirror).Picture.Resolution == general, "another device keeps the general values");
+            var rate30 = Tree(view.Dock).OfType<RadioButton>().FirstOrDefault(r => AutomationProperties.GetName(r) == "帧率 60");
+            if (rate30 == null) { view.Dock.Open("quality"); await Task.Delay(300); rate30 = Tree(view.Dock).OfType<RadioButton>().FirstOrDefault(r => AutomationProperties.GetName(r) == "帧率 60"); }
+            if (rate30 != null) rate30.IsChecked = true;
+            Ok(await Eventually(() => controller.Picture is { Mode: PictureMode.Custom, Fps: 60 }, 1500), $"changing one value makes it 自定义 ({controller.Picture})");
+            view.Dock.ClosePanel(); await Task.Delay(120);
+            PictureModes.Forget(_hub.Store.Value.Pictures, controller.Device?.Id);
+            var replaced = controller.Session;
+            view.Restart();
+            await Eventually(() => controller.Session != null && controller.Session != replaced && controller.Phase == SessionPhase.Streaming, 8000);
+        }
+
+        // the least delay belongs to the game mode, also in a session that starts again
+        view.SetPicture(PictureModes.Resolve(PictureMode.Game, 1920, 1080, 120));
+        Ok(await Eventually(() => controller.Phase == SessionPhase.Streaming && controller.Session?.Presenter.LowestDelay == true, 8000), "the game mode asks for the least delay");
+        view.SetPicture(PictureModes.Resolve(PictureMode.Clear, 1920, 1080, 120));
+        Ok(await Eventually(() => controller.Phase == SessionPhase.Streaming && controller.Session?.Presenter.LowestDelay == false, 8000), "the clear mode asks for even motion");
+        PictureModes.Forget(_hub.Store.Value.Pictures, controller.Device?.Id);
+        await Task.Delay(400);
+
+        // advice: a bad network shows it, "知道了" puts it away, the button changes something
+        Ok(view.Chrome.Hz is >= 20 and <= 1000, $"the monitor has a refresh rate ({view.Chrome.Hz} Hz)");
+        if (controller.Session is DemoSession troubled)
+        {
+            view.SetPicture(controller.Picture with { Mode = PictureMode.Custom, BitrateKbps = 40000 });
+            troubled.Trouble = s => s with { LossPercent = 12, Fps = 41 };
+            Ok(await Eventually(() => view.Advice.Shown?.Action == AdviceAction.AutomaticBitrate && view.Advice.Visibility == Visibility.Visible, 18000), $"a bad network is explained ({view.Advice.Shown?.Title})");
+            var help = Tree(view.Advice).OfType<Button>().FirstOrDefault(b => AutomationProperties.GetName(b) == view.Advice.Shown?.ActionLabel);
+            if (help != null) new ButtonAutomationPeer(help).Invoke();
+            Ok(help != null && await Eventually(() => controller.Picture.BitrateKbps == 0 && view.Advice.Shown == null, 1500), "its button makes the bitrate automatic and the card goes away");
+            troubled.Trouble = null;
+            PictureModes.Forget(_hub.Store.Value.Pictures, controller.Device?.Id);
+        }
+
+        // recording: from the more panel, seen over the picture, saved, and ended by a full disk
+        view.Dock.Open("more"); await Task.Delay(300);
+        var record = Tree(view.Dock).OfType<Button>().FirstOrDefault(b => Tree(b).OfType<TextBlock>().Any(t => t.Text == "录像"));
+        Ok(record != null, "more panel offers 录像");
+        if (record != null)
+        {
+            new ButtonAutomationPeer(record).Invoke();
+            Ok(await Eventually(() => controller.Recorder != null && view.Recording.Visibility == Visibility.Visible, 1500), "recording starts and shows over the picture");
+            Ok(_hub.Recording, "the program knows that something is being recorded");
+            Ok(await Eventually(() => view.Recording.Time == "0:01", 3000), $"and counts ({view.Recording.Time})");
+            view.ToggleRecording();
+            Ok(await Eventually(() => controller.Recorder == null && view.Message == "录像已保存" && view.Recording.Visibility == Visibility.Collapsed, 3000), $"stopping saves it ({view.Message})");
+            view.ToggleRecording(); await Task.Delay(100);
+            (controller.Recorder as DemoRecorder)?.Fail("磁盘空间不足，录像已停止");
+            Ok(await Eventually(() => !_hub.Recording, 3000) && _hub.Saved.IsCompleted, "nothing is left to be saved then");
+            Ok(await Eventually(() => controller.Recorder == null && view.Message == "磁盘空间不足，录像已停止", 3000), $"a full disk ends it and says so ({view.Message})");
+        }
+
         // privacy: host-side Ctrl+Alt+P lifts the covers
         controller.SetPrivacy(true); await Task.Delay(100);
         Ok(HostPrivacy.On, "viewer privacy screen turns the host privacy gate on");
         _main.FirePrivacyHotkey(); await Task.Delay(100);
         Ok(!HostPrivacy.On, "Ctrl+Alt+P on the host ends the privacy screen");
+        Ok(await Eventually(() => view.Message == "隐私屏已关闭", 1500), $"and says so ({view.Message})");
 
         // a session that starts again keeps the privacy screen that was asked for
         controller.SetPrivacy(true); await Task.Delay(100);
@@ -670,10 +742,26 @@ internal sealed partial class Checks
         bool backAgain = await Eventually(() => view.Chrome.App.IsVisible, 2000);
         Ok(backAgain, "boss key brings the same window back");
 
+        // two changes in quick succession: one new session, not two
+        var begun = new HashSet<IViewerSession>();
+        var gone = controller.Session;
+        void Begun() { if (controller.Session is { } s && s != gone) begun.Add(s); }
+        controller.SessionReplaced += Begun;
+        controller.RestartAsync(new FrameworkSize(1280, 720)).Watch("first change");
+        controller.RestartAsync(new FrameworkSize(1280, 720)).Watch("second change");
+        bool streams = await Eventually(() => controller.Phase == SessionPhase.Streaming && controller.Session != gone, 8000);
+        await Task.Delay(400);
+        controller.SessionReplaced -= Begun;
+        Ok(streams && begun.Count == 1, $"two quick restarts lead to one session ({begun.Count})");
+
+        // the session ends while it is recorded
+        view.ToggleRecording(); await Task.Delay(400);
+        Ok(controller.Recorder != null && view.Recording.Visibility == Visibility.Visible, "recording again");
         view.FireShortcut("end");
         bool closed = await Eventually(() => _main.Session == null, 5000);
         Ok(closed, "断开连接 shortcut ends the session and returns to the devices page");
         if (closed) await Task.WhenAny(_main.Closing, Task.Delay(5000));
+        Ok(await Eventually(() => Tree(_main.View).OfType<TextBlock>().Any(t => t.Text == "录像已保存"), 2000), "the devices page says that the recording was saved");
 
         // into a window of its own, straight from full screen
         _main.Connect("LM-DEM0-4K7Q", StreamMode.Mirror, _main.Devices.ScreenOf("LM-DEM0-4K7Q"));
@@ -682,6 +770,7 @@ internal sealed partial class Checks
             wide.KeepSize = true;
             await Eventually(() => wide.Controller.Phase == SessionPhase.Streaming, 8000);
             await Task.Delay(300);
+            Ok(wide.Controller.Recorder == null && wide.Recording.Visibility == Visibility.Collapsed, "the next session does not look as if it were recorded");
             wide.FireShortcut("fullscreen");
             await Eventually(() => wide.Chrome.FullScreen, 2500);
             var moved = wide.Controller;
@@ -706,10 +795,43 @@ internal sealed partial class Checks
             await Eventually(() => last.Controller.Phase == SessionPhase.Streaming, 8000);
             await Task.Delay(300);
             Ok(last.StripShown, "after a move from full screen the next session has its title strip");
+            // Keys that no other program on this computer is likely to hold.
+            _hub.Store.Value.Shortcuts["fullscreen"] = "Ctrl+Alt+Shift+F9";
+            _hub.Store.Value.Shortcuts["boss"] = "Ctrl+Alt+Shift+F10";
+            _hub.SaveSettings();
+            await Task.Delay(150);
+            string leaveKey = Shortcuts.Current(_hub.Store.Value.Shortcuts)["fullscreen"], bossKey = Shortcuts.Current(_hub.Store.Value.Shortcuts)["boss"];
+            int held = Shortcuts.Own.Count;
+            Ok(Shortcuts.Own.Contains(leaveKey) && Shortcuts.Own.Contains(bossKey), $"a running session holds its keys ({string.Join(", ", Shortcuts.Own)})");
+            last.FireShortcut("fullscreen");
+            await Eventually(() => last.Chrome.FullScreen, 2500);
+            (last.Controller.Session as DemoSession)?.End("对方结束了连接");
+            Ok(await Eventually(() => last.Controller.Phase == SessionPhase.Ended && Shortcuts.Own.SequenceEqual([leaveKey]), 3000), $"a session that ends in full screen keeps only the key that leaves it ({string.Join(", ", Shortcuts.Own)})");
+            last.FireShortcut("fullscreen");
+            bool back = await Eventually(() => !last.Chrome.FullScreen && Shortcuts.Own.Count == 0, 2500);
+            Ok(back, $"after that all {held} shortcuts are given back (full={last.Chrome.FullScreen}, visible={last.Chrome.App.IsVisible}, phase={last.Controller.Phase}, held={string.Join(", ", Shortcuts.Own)})");
+            last.Controller.RestartAsync(new FrameworkSize(1280, 720)).Watch("before it is hidden");
+            await Eventually(() => last.Controller.Phase == SessionPhase.Streaming && Shortcuts.Own.Count == held, 8000);
+            await Task.Delay(300);
+            last.FireShortcut("boss");
+            await Eventually(() => !last.Chrome.App.IsVisible, 2500);
+            (last.Controller.Session as DemoSession)?.End("对方结束了连接");
+            Ok(await Eventually(() => last.Controller.Phase == SessionPhase.Ended && Shortcuts.Own.SequenceEqual([bossKey]), 3000), $"a session that ends while its window is hidden keeps the key that brings it back ({string.Join(", ", Shortcuts.Own)})");
+            last.FireShortcut("boss");
+            Ok(await Eventually(() => last.Chrome.App.IsVisible && Shortcuts.Own.Count == 0, 2500), "and gives it back when the window is there again");
+            last.Controller.RestartAsync(new FrameworkSize(1280, 720)).Watch("again after the end");
+            Ok(await Eventually(() => last.Controller.Phase == SessionPhase.Streaming && Shortcuts.Own.Count == held, 8000), "and takes them again when it is started again");
+            await Task.Delay(300);
             bool tray = _hub.Settings.CloseToTray;
             _hub.Settings.CloseToTray = true;
             Native.PostMessage(_main.Chrome.Hwnd, 0x0010, 0, 0);
             Ok(await Eventually(() => _main.Session == null && !_main.AppWindow.IsVisible, 5000), "closing the window during a session ends it and hides the window with one click");
+            _hub.Say("录像已保存", keep: true);
+            _hub.Say("别的设备 正在控制这台电脑");
+            await Task.Delay(100);
+            _main.OpenFromTray();
+            bool Reads(string text) => Tree(_main.View).OfType<TextBlock>().Any(t => t.Text == text);
+            Ok(await Eventually(() => Reads("录像已保存"), 1500) && !Reads("别的设备 正在控制这台电脑"), "back from the tray it tells what is still true, and nothing that is over");
             _hub.Settings.CloseToTray = tray;
             _main.AppWindow.Show();
             await Task.WhenAny(_main.Closing, Task.Delay(5000));

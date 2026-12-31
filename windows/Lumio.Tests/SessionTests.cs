@@ -14,7 +14,9 @@ public static class SessionTests
         Test("session: audio flows, stops and resumes on the viewer's request", AudioToggle),
         Test("session: every discrete input kind arrives exactly once and in order under 5 percent loss", InputUnderLoss, 30000),
         Test("session: release-all reaches the sink when the viewer vanishes", ReleaseOnVanish),
+        Test("input: a resting controller does not keep the host busy, a lost host does not leave it shaking", RestingController),
         Test("session: the viewer reconnects by itself after the connection is cut", ReconnectAfterCut),
+        Test("session: a recorder gets everything from a key frame on, also after a reconnect, and may fail without harm", Recording, 40000),
         Test("session: a second viewer gets a clear busy message while the first streams", SecondViewerBusy),
         Test("session: held input is released after 1.5 s without media datagrams, and input resumes when they return", InputSilenceRelease),
     };
@@ -295,8 +297,8 @@ public static class SessionTests
         // Continuous kinds: newest wins, but each must still reach the sink.
         session.PointerAbsolute(0.125, 0.75);
         await Task.Delay(70);
-        session.PointerRelative(7, -3);
-        await Task.Delay(70);
+        // One of these may be lost for good (PROTOCOL.md 4), so it is sent three times, each in a datagram of its own.
+        for (int i = 0; i < 3; i++) { session.PointerRelative(7, -3); await Task.Delay(70); }
         var pad = new PadState(0x1001, 12, 34, 1234, -2345, 3456, -4567);
         session.Gamepad(1, pad);
         await Task.Delay(120);
@@ -338,6 +340,40 @@ public static class SessionTests
         Check.True(inputDatagrams >= 20, "enough input datagrams were sent");
         Check.Near(0.05, dropped / (double)inputDatagrams, 0.01, "input loss ratio");
         ctx.Say($"input datagrams sent {inputDatagrams}, dropped {dropped}, discrete events {expected.Count}");
+    }
+
+    /// <summary>A controller that only lies there must not keep the host at full rate, and a lost host must not leave it shaking.</summary>
+    public static async Task RestingController(TestContext ctx)
+    {
+        await using var host = new TestPeer("rest-host", new Timings { Silence = TimeSpan.FromSeconds(2) });
+        await using var viewer = new TestPeer("rest-viewer");
+        await host.StartAsync();
+        await viewer.StartAsync();
+        var watch = await Flows.ConnectAsync(viewer, host);
+        var session = watch.Session;
+        var presenter = viewer.Media.LastPresenter ?? throw new Exception("no presenter");
+        await Check.Until(() => presenter.Submitted >= 2, 5000, "video started");
+        var source = host.Media.LastSource ?? throw new Exception("no source");
+        PadState rest = new(0, 0, 0, 128, -129, 300, -1), held = new(0x1000, 0, 0, 128, -129, 300, -1);
+        PadState? Last() => host.Inputs.Sinks.Count == 0 ? null : host.Inputs.Sinks[^1].Snapshot().Where(c => c.Op == InputOp.Gamepad).Select(c => (PadState?)c.Pad).LastOrDefault();
+        for (int i = 0; i < 6; i++) { session.Gamepad(0, rest with { Lx = (short)(128 + i) }); await Task.Delay(50); }
+        await Check.Until(() => Last() is { Lx: 133 }, 3000, "a resting state still reaches the game");
+        Check.Equal(0, source.Stirred, "a resting controller does not stir the source");
+        session.Gamepad(0, held);
+        await Check.Until(() => Last() == held && source.Stirred > 0, 3000, "a button does");
+        session.Gamepad(0, rest);
+        await Check.Until(() => Last() == rest, 3000, "letting go arrives");
+        await Task.Delay(150); // its repeats
+        int before = source.Stirred;
+        session.Gamepad(0, rest with { Lx = 140 });
+        await Check.Until(() => Last() is { Lx: 140 }, 3000, "at rest again");
+        Check.Equal(before, source.Stirred, "quiet after letting go");
+
+        host.Inputs.Sinks[^1].RaiseRumble(0, 500, 600);
+        await Check.Until(() => watch.Rumbles().Any(r => r == (0, 500, 600)), 3000, "the rumble reaches the viewer");
+        await host.DisposeAsync();
+        await Check.Until(() => watch.Rumbles().Last(r => r.Pad == 0) == (0, 0, 0), 6000, "the rumble ends with the stream");
+        await session.DisposeAsync();
     }
 
     public static async Task ReleaseOnVanish(TestContext ctx)
@@ -411,6 +447,68 @@ public static class SessionTests
         await Check.Until(() => session.Phase == SessionPhase.Streaming, 1000, "still streaming");
         await watch.DisposeAsync();
         await Check.Until(() => host.Node.Host.Phase == HostPhase.Listening, 5000, "host listening at the end");
+    }
+
+    sealed class Tape : IMediaRecorder
+    {
+        public readonly List<(uint Index, bool Key, VideoFormat Format)> Pictures = [];
+        public readonly List<uint> Sound = [];
+        public bool Broken;
+        public int Count { get { lock (Pictures) return Pictures.Count; } }
+        public int Sounds { get { lock (Sound) return Sound.Count; } }
+        public IReadOnlyList<string> Files => [];
+        public TimeSpan Length => default;
+        public long Bytes => 0;
+        public event Action<string>? Failed { add { } remove { } }
+        public void Video(ReadOnlySpan<byte> frame, bool keyFrame, long ticks, VideoFormat format)
+        {
+            if (Broken) throw new IOException("disk is gone");
+            lock (Pictures) Pictures.Add(((uint)Pictures.Count, keyFrame, format));
+        }
+        public void Audio(uint sequence, ReadOnlySpan<byte> opus, long ticks) { lock (Sound) Sound.Add(sequence); }
+        public Task<IReadOnlyList<string>> FinishAsync() => Task.FromResult(Files);
+        public void Dispose() { }
+    }
+
+    public static async Task Recording(TestContext ctx)
+    {
+        await using var host = new TestPeer("record-host");
+        await using var viewer = new TestPeer("record-viewer");
+        await host.StartAsync();
+        await viewer.StartAsync();
+        await using var watch = await Flows.ConnectAsync(viewer, host, Flows.Request(fps: 30, audio: true));
+        var session = watch.Session;
+        var presenter = viewer.Media.LastPresenter ?? throw new Exception("no presenter");
+        await Check.Until(() => presenter.Submitted >= 40, 6000, "a running stream");
+        var tape = new Tape();
+        long shown = presenter.Submitted;
+        session.Record(tape);
+        await Check.Until(() => { lock (tape.Pictures) return tape.Pictures.Any(p => p.Key); }, 1500, "a key frame comes soon, asked for by the recorder");
+        await Check.Until(() => tape.Sounds >= 20, 3000, "sound");
+        await Check.Until(() => presenter.Submitted > shown + 5, 1500, "the picture on the screen goes on");
+        Check.Equal(0L, presenter.MissingReference, "nothing was left out for the viewer");
+        lock (tape.Pictures) Check.Equal(640, tape.Pictures[0].Format.Width, "format comes along");
+
+        Flows.CutControlLink(session, "cut by test");
+        await Check.Until(() => watch.Phases().Contains(SessionPhase.Reconnecting), 6000, "reconnecting");
+        int before = tape.Count;
+        await Check.Until(() => session.Phase == SessionPhase.Streaming && tape.Count >= before + 10, 12000, "recorded again after the reconnect");
+        lock (tape.Pictures) Check.True(tape.Pictures.Skip(before).Any(p => p.Key), "with a key frame");
+        lock (tape.Sound) Check.True(tape.Sound.Zip(tape.Sound.Skip(1)).All(p => p.Second > p.First), "sound numbers rise over the reconnect");
+
+        // A computer never sends a key frame by itself, but a file needs some to jump to.
+        int keysBefore;
+        lock (tape.Pictures) keysBefore = tape.Pictures.Count(p => p.Key);
+        await Check.Until(() => { lock (tape.Pictures) return tape.Pictures.Count(p => p.Key) > keysBefore; }, 7500, "another key frame after about five seconds of recording");
+
+        shown = presenter.Submitted;
+        tape.Broken = true;
+        await Check.Until(() => presenter.Submitted >= shown + 20, 5000, "a recorder that fails does not cost the picture");
+        int at = tape.Sounds;
+        await Task.Delay(300);
+        Check.Equal(at, tape.Sounds, "and is not asked again");
+        session.Record(null);
+        Check.Equal(SessionPhase.Streaming, session.Phase, "still streaming");
     }
 
     public static async Task SecondViewerBusy(TestContext ctx)

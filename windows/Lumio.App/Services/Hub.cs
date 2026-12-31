@@ -48,7 +48,7 @@ public sealed class Transfer
 }
 
 public enum NoticeKind { Info, Warning }
-public sealed record Notice(string Text, NoticeKind Kind = NoticeKind.Info, string? Action = null, Action? Run = null);
+public sealed record Notice(string Text, NoticeKind Kind = NoticeKind.Info, string? Action = null, Action? Run = null, bool Keep = false);
 
 /// <summary>State shared by all windows. Lives on the UI thread; node events are brought there.</summary>
 public sealed class Hub : IAsyncDisposable
@@ -91,7 +91,8 @@ public sealed class Hub : IAsyncDisposable
         else _ui.TryEnqueue(() => a());
     }
 
-    public void Say(string text, NoticeKind kind = NoticeKind.Info, string? action = null, Action? run = null) => Noticed?.Invoke(new(text, kind, action, run));
+    /// <param name="keep">Still true later: shown again when no window could be seen now.</param>
+    public void Say(string text, NoticeKind kind = NoticeKind.Info, string? action = null, Action? run = null, bool keep = false) => Noticed?.Invoke(new(text, kind, action, run, keep));
 
     /// <summary>Saves the settings and tells every view.</summary>
     public void SaveSettings()
@@ -218,6 +219,16 @@ public sealed class Hub : IAsyncDisposable
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException) { Log.Error("open folder", e); Say("打不开文件夹：" + e.Message, NoticeKind.Warning); }
     }
+
+    private readonly List<Task> _saving = [];
+
+    /// <summary>A recording is being completed; the program stays until that is done.</summary>
+    public void Saving(Task task) { _saving.RemoveAll(t => t.IsCompleted); _saving.Add(task); }
+
+    /// <summary>True while something is recorded or a recording is still being completed.</summary>
+    public bool Recording => Sessions.Any(s => s.Recorder != null) || _saving.Any(t => !t.IsCompleted);
+
+    public Task Saved => Task.WhenAll(_saving.ToArray());
 
     public async ValueTask DisposeAsync()
     {

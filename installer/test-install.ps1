@@ -22,7 +22,7 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $realData = Join-Path $env:LOCALAPPDATA 'Lumio'
 
 $props = Get-Content (Join-Path $root 'windows\Directory.Build.props') -Raw -Encoding UTF8
-$version = '1.2.0'
+$version = '1.3.0'
 if ($props -match '<Version>([^<]+)</Version>') { $version = $Matches[1].Trim() }
 $setup = Join-Path $root "dist\Lumio-$version-win-x64-setup.exe"
 $payloadDir = Join-Path $root 'dist\win-x64'
@@ -65,7 +65,7 @@ function Section([string]$name, [scriptblock]$body) {
 function Get-FileCount([string]$dir) { return @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\fake-run\\' }).Count }
 function Test-Installed([string]$what) {
     Assert (Test-Path (Join-Path $installDir 'Lumio.exe')) "$what`: Lumio.exe is installed"
-    foreach ($rel in @('Lumio.dll', 'Uninstall.exe', '.lumio-install', 'resources.pri', 'ffmpeg\avcodec-62.dll', 'ffmpeg\swscale-9.dll', 'vdd\MttVDD.dll', 'vdd\MttVDD.inf', 'vdd\MttVDD.cat', 'vdd\nefconw.exe', 'vdd\LICENSE.txt', 'vdd\LICENSE-nefcon.txt')) {
+    foreach ($rel in @('Lumio.dll', 'Uninstall.exe', '.lumio-install', 'resources.pri', 'ffmpeg\avcodec-62.dll', 'ffmpeg\swscale-9.dll', 'vdd\MttVDD.dll', 'vdd\MttVDD.inf', 'vdd\MttVDD.cat', 'vdd\nefconw.exe', 'vdd\LICENSE.txt', 'vdd\LICENSE-nefcon.txt', 'adb\adb.exe', 'sdl\SDL3.dll', 'sdl\LICENSE.txt')) {
         Assert (Test-Path (Join-Path $installDir $rel)) "$what`: $rel is present"
     }
     $marker = ''

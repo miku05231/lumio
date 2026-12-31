@@ -57,6 +57,9 @@ public interface IVideoSource : IDisposable
     void SetFps(int fps);
     /// <summary>False: the viewer draws its own pointer from CursorChanged, and only a pointer that is moved at this computer is painted.</summary>
     void SetCursorInPicture(bool on);
+    /// <summary>Somebody works on this computer from afar right now, so an answer on the screen is likely: be ready for it.
+    /// Called for every input, from any thread.</summary>
+    void Stir() { }
 }
 
 public sealed record CursorShape(bool Visible, int Id, int HotX, int HotY, int Width, int Height, byte[]? Png);
@@ -78,6 +81,11 @@ public interface IVideoPresenter : IDisposable
     IntPtr SwapChain { get; }
     RenderStats Stats { get; }
     ScaleMode Scale { get; set; }
+    /// <summary>Always the newest picture at once, also when an uneven network then makes the motion uneven. Off, up to one refresh of
+    /// the display is given for even motion while the network needs it.</summary>
+    bool LowestDelay { get => false; set { } }
+    /// <summary>Refresh rate of the monitor on which the picture is, 0 when unknown.</summary>
+    int DisplayHz { get => 0; set { } }
     int VideoWidth { get; }
     int VideoHeight { get; }
     event Action<int, int>? VideoSizeChanged;
@@ -119,6 +127,35 @@ public interface IMediaFactory
     IAudioSource CreateAudioSource();
     IVideoPresenter CreatePresenter();
     IAudioSink CreateAudioSink();
+    /// <summary>Writes a session to <paramref name="file"/> (ending .mp4). Null when this build cannot record.</summary>
+    IMediaRecorder? CreateRecorder(string file) => null;
+}
+
+/// <summary>Keeps the pictures and the sound that a viewer receives, without encoding the pictures again. Video and Audio are called on
+/// the threads of the session, also at the same time; they copy what they need and return at once, whatever the disk does.</summary>
+public interface IMediaRecorder : IDisposable
+{
+    /// <summary>Finished and running files. A new one begins when codec or picture size change.</summary>
+    IReadOnlyList<string> Files { get; }
+    /// <summary>Recorded so far, in all files together.</summary>
+    TimeSpan Length { get; }
+    long Bytes { get; }
+    /// <summary>Recording has ended by itself, with a reason in Chinese for the person, such as a full disk. What was written stays usable.
+    /// Comes at most once, on any thread.</summary>
+    event Action<string>? Failed;
+    /// <param name="frame">One encoded picture, Annex B or AV1 OBUs, only valid during the call.</param>
+    /// <param name="ticks">Stopwatch ticks of its arrival.</param>
+    /// <param name="format">What the stream has at this picture.</param>
+    void Video(ReadOnlySpan<byte> frame, bool keyFrame, long ticks, VideoFormat format);
+    /// <param name="sequence">Counts 10 ms packets; a gap is lost sound.</param>
+    /// <param name="opus">48 kHz stereo, 10 ms, only valid during the call.</param>
+    /// <param name="ticks">Stopwatch ticks of its arrival, which is the end of its 10 ms. No order between Audio and Video is promised.</param>
+    void Audio(uint sequence, ReadOnlySpan<byte> opus, long ticks);
+    /// <summary>The stream runs at this time, though nothing may have arrived: a still picture without sound sends nothing.
+    /// Called about once a second.</summary>
+    void Alive(long ticks) { }
+    /// <summary>Completes the files and returns those that have something in them. Dispose without this keeps them as well.</summary>
+    Task<IReadOnlyList<string>> FinishAsync();
 }
 
 // ---------------------------------------------------------------- displays and input on the host
@@ -153,7 +190,16 @@ public interface IInputSink : IDisposable
 }
 
 public enum TouchPhase : byte { Down, Move, Up, Cancel }
-public readonly record struct PadState(ushort Buttons, byte Lt, byte Rt, short Lx, short Ly, short Rx, short Ry);
+public readonly record struct PadState(ushort Buttons, byte Lt, byte Rt, short Lx, short Ly, short Rx, short Ry)
+{
+    /// <summary>Nobody touches it. The sticks of a real controller hardly ever rest at exactly zero.</summary>
+    public bool AtRest => Buttons == 0 && Lt < 30 && Rt < 30 && Math.Abs((int)Lx) < 8000 && Math.Abs((int)Ly) < 8000 && Math.Abs((int)Rx) < 8000 && Math.Abs((int)Ry) < 8000;
+
+    /// <summary>The largest way that one of the sticks and triggers went, in units of a stick.</summary>
+    public int Way(in PadState other) => Math.Max(
+        Math.Max(Math.Max(Math.Abs(Lx - other.Lx), Math.Abs(Ly - other.Ly)), Math.Max(Math.Abs(Rx - other.Rx), Math.Abs(Ry - other.Ry))),
+        Math.Max(Math.Abs(Lt - other.Lt), Math.Abs(Rt - other.Rt)) * 128);
+}
 
 public interface IPrivacyScreen : IDisposable { bool On { get; set; } }
 
@@ -183,9 +229,14 @@ public interface IViewerSession : IAsyncDisposable
     RemoteDevice Device { get; }
     SessionPhase Phase { get; }
     string? PairingCode { get; }
+    /// <summary>What somebody at the other device has to do before the picture can come, or null.</summary>
+    string? Waiting => null;
     string? EndReason { get; }
     IVideoPresenter Presenter { get; }
     IAudioSink Audio { get; }
+    /// <summary>Gives everything received from now on to a recorder as well; null ends that. It goes on after a reconnect. The caller owns
+    /// the recorder and finishes it.</summary>
+    void Record(IMediaRecorder? recorder) { }
     IReadOnlyList<DisplayInfo> Displays { get; }
     RemoteCaps Caps { get; }
     VideoFormat? Format { get; }

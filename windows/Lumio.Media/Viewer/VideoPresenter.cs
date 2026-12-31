@@ -55,7 +55,19 @@ public sealed class VideoPresenter : IVideoPresenter, IDecodeLoad
     private readonly AutoResetEvent _work = new(false), _show = new(false), _finishWork = new(false);
     private readonly ManualResetEvent _stop = new(false);
     private readonly object _queueGate = new(), _slotGate = new(), _statsGate = new(), _finishGate = new(), _decoderGate = new();
-    private readonly Slot[] _slots = [new(), new(), new(), new()];
+    // One on the screen, the others on their way: submitted to the graphics card or finished, oldest first in _coming.
+    private readonly Slot[] _slots = [new(), new(), new(), new(), new(), new()];
+    private readonly List<int> _coming = new(8);
+    private readonly ShowPolicy _policy = new();
+    private double _arrivalMs, _jitterMs; // under _slotGate
+    private long _lastArrival;
+    private volatile bool _lowestDelay;
+    public bool LowestDelay { get => _lowestDelay; set => _lowestDelay = value; }
+    private volatile int _displayHz;
+    public int DisplayHz { get => _displayHz; set => _displayHz = value; }
+    /// <summary>For the bench: 1 always the newest picture, 2 always evens out; 0 decides by itself.</summary>
+    internal int ForceShow { get; set; }
+    internal bool Evening => !_lowestDelay && _policy.Even;
     private readonly bool _allowHardware;
     private readonly long _simulatedDecodeTicks;
 
@@ -74,7 +86,7 @@ public sealed class VideoPresenter : IVideoPresenter, IDecodeLoad
     // At most one decoded picture waits for the finishing thread; a newer one replaces it.
     private Decoded? _pending;
 
-    private int _newest = -1, _shown = -1;
+    private int _shown = -1;
     private bool _firstDone;
     private ID3D11RenderTargetView? _back;
     private int _backWidth, _backHeight;
@@ -474,8 +486,16 @@ public sealed class VideoPresenter : IVideoPresenter, IDecodeLoad
         int index;
         lock (_slotGate)
         {
+            if (_coming.Count == _slots.Length - 1)
+            {
+                // The display takes nothing, a hidden window for example. Or the graphics card is that far behind: then the oldest
+                // is the picture that is waited for, and it must stay or nothing would ever be shown.
+                _coming.RemoveAt(_sync.Reached(_slots[_coming[1]].Mark) ? 0 : 1);
+                Interlocked.Increment(ref _dropped);
+            }
+
             index = 0;
-            while (index == _newest || index == _shown) index++;
+            while (index == _shown || _coming.Contains(index)) index++;
             slot = _slots[index];
         }
 
@@ -491,8 +511,15 @@ public sealed class VideoPresenter : IVideoPresenter, IDecodeLoad
         var resized = false;
         lock (_slotGate)
         {
-            if (_newest >= 0 && _newest != _shown) Interlocked.Increment(ref _dropped);
-            _newest = index;
+            _coming.Add(index);
+            var gap = _lastArrival == 0 ? 0 : Clock.Ms(item.Received - _lastArrival);
+            _lastArrival = item.Received;
+            if (gap >= 100) _arrivalMs = _jitterMs = 0;
+            else if (gap > 0)
+            {
+                _arrivalMs = _arrivalMs <= 0 ? gap : _arrivalMs + (gap - _arrivalMs) * 0.05;
+                _jitterMs += (Math.Abs(gap - _arrivalMs) - _jitterMs) * 0.03;
+            }
             if (_video != (item.Width, item.Height))
             {
                 _video = (item.Width, item.Height);
@@ -512,47 +539,105 @@ public sealed class VideoPresenter : IVideoPresenter, IDecodeLoad
         {
             var stop = _stop.SafeWaitHandle.DangerousGetHandle();
             var show = _show.SafeWaitHandle.DangerousGetHandle();
+            long period = Clock.FromMs(8), periodRead = 0;
             while (true)
             {
                 // First the display must be ready to take a picture, then the newest one is chosen.
                 // A window that is not visible may never signal, hence the limit.
                 if (waiter.Wait([stop, _latency], Clock.Now + Clock.FromMs(100)) == 0) return;
+                var refresh = Clock.Now;
+                if (refresh - periodRead > Clock.Frequency) (period, periodRead) = (_displayHz is >= 20 and <= 1000 ? Clock.Frequency / _displayHz : RefreshTicks(), refresh);
+                // What is presented after this moment misses the refresh.
+                var last = refresh + period - Clock.FromMs(3);
                 var layout = false;
-                int index;
+                int index, skipped;
                 while (true)
                 {
-                    lock (_slotGate) index = _newest;
-                    layout = _layoutChanged;
-                    if (layout || index >= 0 && index != _shown) break;
-                    if (waiter.Wait([stop, show], Clock.Now + Clock.Frequency) == 0) return;
-                }
-
-                _layoutChanged = false;
-                Slot? slot = null;
-                if (index >= 0)
-                {
-                    lock (_slotGate)
+                    // Taken back before the new size is read, so that a change in this moment is not lost.
+                    if (_layoutChanged) { _layoutChanged = false; layout = true; }
+                    index = Choose(Clock.Now < last, out var next, out skipped);
+                    if (index >= 0 || layout) break;
+                    if (next >= 0)
                     {
-                        index = _newest;
-                        _shown = index;
+                        // Until this picture is finished; the newest one only as long as it can still make it.
+                        var limit = Clock.Now < last ? last : Clock.Now + Clock.FromMs(200);
+                        if (!_sync.Wait(_slots[next].Mark, limit, waiter, stop) && limit != last) MediaLog.Warn("The GPU needed more than 200 ms for a picture");
+                        if (_disposed) return;
                     }
-
-                    slot = _slots[index];
-                    var finished = _sync.Wait(slot.Mark, 200);
-                    if (!finished) MediaLog.Warn("The GPU needed more than 200 ms for a picture");
+                    else if (waiter.Wait([stop, show], Clock.Now + Clock.Frequency) == 0) return;
                 }
 
-                var fresh = slot is { Decoded: 0 };
-                if (fresh) slot!.Decoded = Clock.Now;
+                Slot? slot = null;
+                lock (_slotGate)
+                {
+                    if (_shown >= 0) slot = _slots[_shown];
+                }
+
+                var fresh = index >= 0;
                 Draw(slot, layout);
                 var r = _chain.Present(0, PresentFlags.None);
                 if (r == DxgiResult.DeviceRemoved || r == DxgiResult.DeviceReset) r.CheckError();
                 if (r.Failure) MediaLog.Debug($"Present: {r.Code:X8}");
-                if (fresh) Account(slot!);
+                if (fresh)
+                {
+                    Account(slot!);
+                    double arrival, jitter;
+                    lock (_slotGate) (arrival, jitter) = (_arrivalMs, _jitterMs);
+                    _policy.Shown(Clock.Ms(Clock.Now), skipped, arrival, jitter, Clock.Ms(period));
+                }
             }
         }
         catch (Exception ex) { Fail("Present thread", ex); }
     }
+
+    /// <summary>
+    /// The picture for this refresh, or -1 when it has to be waited for: then <paramref name="next"/> tells for which one, or is -1
+    /// too when none is on its way. See <see cref="ShowPolicy"/>.
+    /// </summary>
+    /// <param name="time">There is time left to wait for a newer picture.</param>
+    private int Choose(bool time, out int next, out int skipped)
+    {
+        lock (_slotGate)
+        {
+            var finished = 0;
+            while (finished < _coming.Count && _sync.Reached(_slots[_coming[finished]].Mark))
+            {
+                var slot = _slots[_coming[finished++]];
+                if (slot.Decoded == 0) slot.Decoded = Clock.Now;
+            }
+
+            skipped = 0;
+            var even = ForceShow == 2 || ForceShow == 0 && !_lowestDelay && _policy.Even;
+            // A finished picture is there, but a newer one may still make it.
+            var newer = !even && time && finished < _coming.Count;
+            if (finished == 0 || newer)
+            {
+                next = _coming.Count == 0 ? -1 : newer ? _coming[^1] : _coming[0];
+                return -1;
+            }
+
+            next = -1;
+            skipped = ShowPolicy.Pick(finished, even);
+            var chosen = _coming[skipped];
+            Interlocked.Add(ref _dropped, skipped);
+            _coming.RemoveRange(0, skipped + 1);
+            _shown = chosen; // under the same lock, else Publish could take this slot for a free one
+            return chosen;
+        }
+    }
+
+    /// <summary>Time from one refresh to the next as Windows tells it for the whole desktop; used while the monitor is not known.</summary>
+    internal static unsafe long RefreshTicks()
+    {
+        // DWM_TIMING_INFO, packed: size, rateRefresh (2 x 4 bytes), qpcRefreshPeriod, ...
+        var info = stackalloc byte[TimingInfoSize];
+        *(uint*)info = TimingInfoSize;
+        var ticks = DwmGetCompositionTimingInfo(0, info) == 0 ? *(long*)(info + 12) : 0;
+        return ticks > Clock.FromMs(1.5) && ticks < Clock.FromMs(50) ? ticks : Clock.FromMs(8.3);
+    }
+
+    private const int TimingInfoSize = 292;
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern unsafe int DwmGetCompositionTimingInfo(nint window, byte* info);
 
     private void Fail(string where, Exception ex)
     {
@@ -750,7 +835,8 @@ public sealed class VideoPresenter : IVideoPresenter, IDecodeLoad
         lock (_slotGate)
         {
             foreach (var s in _slots) s.Dispose();
-            _shown = _newest = -1;
+            _shown = -1;
+            _coming.Clear();
         }
 
         _back?.Dispose();

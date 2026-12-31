@@ -1,5 +1,6 @@
 package app.lumio.cast.ui
 
+import android.os.SystemClock
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -57,6 +58,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,13 +100,17 @@ import app.lumio.core.PadButton
 import app.lumio.core.PadState
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------------------------
 // Shared pad state. Every control owns its own slot; the snapshot sent to the host is the OR of
 // all held buttons and the latest values of both sticks and triggers.
 // ---------------------------------------------------------------------------------------------
 
-private class PadInputs(private val controller: SessionUi) {
+private class PadInputs(private val controller: SessionUi, private val scope: CoroutineScope) {
     private val buttonMasks = mutableMapOf<Int, Int>()
     private var lx = 0f
     private var ly = 0f
@@ -116,9 +122,28 @@ private class PadInputs(private val controller: SessionUi) {
     var buttons by mutableIntStateOf(0)
         private set
 
+    // A game looks at its controller once per picture, so a shorter press than this could pass between two looks.
+    private val pressedAt = mutableMapOf<Any, Long>()
+    private val releases = mutableMapOf<Any, Job>()
+
+    /** Runs [release] as soon as the press of [what] has lasted long enough to be seen. */
+    private fun releaseLater(what: Any, release: () -> Unit) {
+        val left = SHORTEST_PRESS_MS - (SystemClock.uptimeMillis() - (pressedAt[what] ?: 0))
+        if (left <= 0) return release()
+        releases[what] = scope.launch { delay(left); releases.remove(what); release() }
+    }
+
     fun setButtons(id: Int, mask: Int) {
+        releases.remove(id)?.cancel()
         val previous = buttonMasks[id] ?: 0
         if (previous == mask) return
+        if (mask == 0) return releaseLater(id) { hold(id, 0) }
+        // Also after sliding on the cross: the direction reached last must be seen as well.
+        pressedAt[id] = SystemClock.uptimeMillis()
+        hold(id, mask)
+    }
+
+    private fun hold(id: Int, mask: Int) {
         if (mask == 0) buttonMasks.remove(id) else buttonMasks[id] = mask
         buttons = buttonMasks.values.fold(0) { acc, part -> acc or part }
         push()
@@ -130,6 +155,13 @@ private class PadInputs(private val controller: SessionUi) {
     }
 
     fun setTrigger(kind: ControlKind, value: Float) {
+        releases.remove(kind)?.cancel()
+        if (value == 0f) return releaseLater(kind) { pull(kind, 0f) }
+        if ((if (kind == ControlKind.TRIGGER_LEFT) lt else rt) == 0f) pressedAt[kind] = SystemClock.uptimeMillis()
+        pull(kind, value)
+    }
+
+    private fun pull(kind: ControlKind, value: Float) {
         if (kind == ControlKind.TRIGGER_LEFT) lt = value else rt = value
         push()
     }
@@ -149,10 +181,16 @@ private class PadInputs(private val controller: SessionUi) {
     }
 
     fun reset() {
+        releases.values.forEach { it.cancel() }
+        releases.clear()
         buttonMasks.clear()
         buttons = 0
         lx = 0f; ly = 0f; rx = 0f; ry = 0f; lt = 0f; rt = 0f
         controller.sendPad(PadState())
+    }
+
+    private companion object {
+        const val SHORTEST_PRESS_MS = 40L
     }
 }
 
@@ -178,7 +216,8 @@ fun GamepadOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
     if (controller.padLayout.controls.isEmpty()) return
     val colors = LocalLumioColors.current
     val density = LocalDensity.current
-    val inputs = remember(controller) { PadInputs(controller) }
+    val scope = rememberCoroutineScope()
+    val inputs = remember(controller) { PadInputs(controller, scope) }
     DisposableEffect(inputs) { onDispose { inputs.reset() } }
 
     BoxWithConstraints(modifier) {
@@ -390,19 +429,23 @@ private fun DPadControl(control: OverlayControl, inputs: PadInputs, editing: Boo
                             return m
                         }
                         var lastMask = 0
+                        fun apply(p: Offset) {
+                            val m = maskAt(p)
+                            if (m == lastMask) return
+                            lastMask = m
+                            mask = m
+                            inputs.setButtons(control.id, m)
+                            if (m != 0 && hapticEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
                         try {
+                            // A finger that taps without moving sends nothing after this.
+                            apply(down.position)
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
                                 change.consume()
-                                val m = maskAt(change.position)
-                                if (m != lastMask) {
-                                    if (m != 0 && hapticEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    lastMask = m
-                                    mask = m
-                                    inputs.setButtons(control.id, m)
-                                }
+                                apply(change.position)
                             }
                         } finally {
                             mask = 0
@@ -530,17 +573,22 @@ private fun TriggerControl(control: OverlayControl, inputs: PadInputs, editing: 
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
                         val h = size.height.toFloat().coerceAtLeast(1f)
-                        fun level(p: Offset) = (1f - p.y / h).coerceIn(0f, 1f)
+                        // Fully pulled from the middle upwards, so that a tap on the name is a whole shot; less towards the lower edge.
+                        fun level(p: Offset) = (2f - 2f * p.y / h).coerceIn(0.15f, 1f)
                         var last = 0f
+                        fun apply(p: Offset) {
+                            val v = level(p)
+                            if (v != last) { last = v; value = v; inputs.setTrigger(control.kind, v) }
+                        }
                         try {
                             if (hapticEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            apply(down.position)
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
                                 change.consume()
-                                val v = level(change.position)
-                                if (v != last) { last = v; value = v; inputs.setTrigger(control.kind, v) }
+                                apply(change.position)
                             }
                         } finally {
                             value = 0f

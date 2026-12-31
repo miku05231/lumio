@@ -108,7 +108,16 @@ class FakeSource(private val annexB: File? = null, private val control: Boolean 
         return format
     }
 
-    override fun stop() {
+    /** Milliseconds of every rest, and what the app does when the capture is over. */
+    val rests = CopyOnWriteArrayList<Long>()
+    @Volatile var onStopped: () -> Unit = {}
+
+    @Volatile var expired = false
+    override fun restExpired() = expired
+    override fun rest(ms: Long) { rests += ms; end() }
+    override fun stop() { end(); onStopped() }
+
+    private fun end() {
         val r = run ?: return
         run = null
         r.stop = true

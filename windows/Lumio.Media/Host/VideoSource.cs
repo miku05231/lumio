@@ -170,6 +170,20 @@ internal sealed class VideoSource : IVideoSource
         _wake.Set();
     }
 
+    // A graphics card that has nothing to do slows down within a moment: on an RTX 3080 Ti encoding a picture took 8.5 ms instead
+    // of 2.8 after half a second of rest, and decoding 4.6 instead of 1.6. While somebody types or moves the mouse the stream
+    // therefore runs on at its full rate, also when nothing changes. That keeps both graphics cards and the Wi-Fi awake.
+    private static readonly long AwakeTicks = Clock.FromMs(1000);
+    private long _stirred = long.MinValue / 2;
+
+    public void Stir()
+    {
+        var now = Clock.Now;
+        if (now - Interlocked.Exchange(ref _stirred, now) < AwakeTicks / 2) return;
+        try { _wake.Set(); }
+        catch (ObjectDisposedException) { }
+    }
+
     public void SetCursorInPicture(bool on)
     {
         _pointerInPicture = on;
@@ -275,7 +289,12 @@ internal sealed class VideoSource : IVideoSource
             else
             {
                 // Still picture: let the quality settle for a second, then only keep the stream alive.
-                wait = lastSent + (now - lastChange < Clock.Frequency ? Clock.FromMs(100) : Clock.FromMs(500));
+                var step = Math.Max(interval, Clock.FromMs(8));
+                // While the screen changes by itself, the next new picture comes first and a repeat only fills a real gap: encoding
+                // a repeat at the very moment the new one arrives would hold that up and add pictures to the stream.
+                if (now - capture.LastArrival < 3 * step) step += step / 2;
+                wait = lastSent + (now - Volatile.Read(ref _stirred) < AwakeTicks ? step
+                    : now - lastChange < Clock.Frequency ? Clock.FromMs(100) : Clock.FromMs(500));
                 repeat = true;
             }
 
@@ -312,8 +331,9 @@ internal sealed class VideoSource : IVideoSource
             Timing?.Invoke(new EncodeTiming(present, taken, rendered, encoded, bytes, wasKey, repeat));
 
             lastSent = taken;
-            // Keep the average at the wanted rate, but never pay back more than one missed slot.
-            due = taken - due > interval ? taken + interval : due + interval;
+            // Keep the average at the wanted rate, but never pay back more than one missed slot. A repeated picture takes no
+            // slot: the new one that comes right after it must not wait.
+            if (!repeat) due = taken - due > interval ? taken + interval : due + interval;
         }
     }
 

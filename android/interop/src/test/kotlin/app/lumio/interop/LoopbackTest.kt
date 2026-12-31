@@ -164,6 +164,90 @@ class LoopbackTest {
         until("settled") { settled == 2 }
     }
 
+    @Test fun whoComesRightBackIsNotAskedAboutAgain() {
+        val source = FakeSource()
+        val host = node("手机", source).apply { start(); setHosting(true) }
+        val wanted = CopyOnWriteArrayList<String>()
+        host.onCastWanted = { wanted += it }
+        source.onStopped = { host.setHosting(false) }
+        val viewer = node("平板", null)
+        val other = node("电脑", null)
+        // The other device is paired already, so that only the question about the screen is left.
+        val before = watch(other, host).also { pair(it, host) }
+        until("paired") { before.video.frames > 5 }
+        before.session.close()
+        until("rests") { source.rests.size == 1 }
+        host.setHosting(false)
+        host.setHosting(true)
+
+        val first = watch(viewer, host).also { pair(it, host) }
+        until("streaming") { first.video.frames > 10 }
+        first.session.close()
+        until("rests again") { source.rests.size == 2 }
+        assertEquals("said goodbye", 10_000L, source.rests[1])
+
+        // The same device again, as after a change of the resolution.
+        val again = watch(viewer, host)
+        until("streaming again") { again.video.frames > 10 }
+        assertEquals(emptyList<String>(), wanted)
+        val c = ViewerSession::class.java.getDeclaredField("connection").apply { isAccessible = true }.get(again.session) as ControlConnection
+        val seen = again.video.frames
+        c.close("cable pulled")
+        until("rests after a loss") { source.rests.size == 3 }
+        assertEquals("connection lost", 30_000L, source.rests[2])
+        until("reconnected") { again.state.phase == SessionPhase.STREAMING && again.video.frames > seen + 10 }
+        assertEquals(emptyList<String>(), wanted)
+        again.session.close()
+        until("rests at the end") { source.rests.size == 4 }
+
+        // Somebody else needs an answer of the owner.
+        val stranger = watch(other, host)
+        until("asked") { wanted == listOf("电脑") && stranger.state.waiting != null }
+        assertEquals(0, stranger.video.frames)
+        host.setHosting(true)
+        until("let in") { stranger.video.frames > 10 }
+        stranger.session.close()
+    }
+
+    @Test fun aRestThatIsOverNeedsANewAnswer() {
+        val source = FakeSource()
+        val host = node("手机", source).apply { start(); setHosting(true) }
+        val wanted = CopyOnWriteArrayList<String>()
+        host.onCastWanted = { wanted += it }
+        source.onStopped = { host.setHosting(false) }
+        val viewer = node("平板", null)
+        val first = watch(viewer, host).also { pair(it, host) }
+        until("streaming") { first.video.frames > 10 }
+        first.session.close()
+        until("rests") { source.rests.size == 1 }
+        source.expired = true // the phone slept, its timer did not run
+        val late = watch(viewer, host)
+        until("asked") { wanted == listOf("平板") && late.state.waiting != null }
+        assertEquals(0, late.video.frames)
+        late.session.close()
+    }
+
+    @Test fun aViewerIsNotRefusedBecauseOfItsOwnDeadConnection() {
+        val source = FakeSource()
+        val host = node("手机", source).apply { start(); setHosting(true) }
+        val wanted = CopyOnWriteArrayList<String>()
+        host.onCastWanted = { wanted += it }
+        val viewer = node("平板", null)
+        val old = watch(viewer, host).also { pair(it, host) }
+        until("streaming") { old.video.frames > 10 }
+        // The host has not noticed yet that the first one is gone, and the new one asks for another codec.
+        val back = watch(viewer, host, StreamRequest(codecs = listOf(VideoCodec.H264)))
+        until("streaming again") { back.video.frames > 10 }
+        assertEquals(VideoCodec.H264, back.state.format!!.codec)
+        until("the old one has ended for good") { old.state.phase == SessionPhase.ENDED }
+        assertEquals(listOf("平板"), host.host.value.viewers)
+        assertEquals("平板", host.host.value.controller)
+        assertEquals(emptyList<String>(), wanted)
+        val n = back.video.frames
+        until("and it goes on") { back.video.frames > n + 60 }
+        back.session.close()
+    }
+
     @Test fun theQuestionStaysWhileSomebodyElseStillWaits() {
         val host = node("手机", FakeSource()).apply { start() }
         val next = CopyOnWriteArrayList<String>()

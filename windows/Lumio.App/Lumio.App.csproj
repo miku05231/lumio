@@ -55,6 +55,8 @@
   <Target Name="CopyRuntimeFiles" AfterTargets="Build" Condition="'$(RealCore)'=='true'">
     <ItemGroup><LumioFfmpeg Include="$(RuntimeRoot)ffmpeg\*.dll" /></ItemGroup>
     <Copy SourceFiles="@(LumioFfmpeg)" DestinationFolder="$(TargetDir)ffmpeg" SkipUnchangedFiles="true" />
+    <ItemGroup><LumioSdl Include="$(RuntimeRoot)sdl\*" /></ItemGroup>
+    <Copy SourceFiles="@(LumioSdl)" DestinationFolder="$(TargetDir)sdl" SkipUnchangedFiles="true" />
   </Target>
   <!-- Optional virtual display driver package (runtime\vdd), installed only on the user's request. -->
   <Target Name="CopyDriverFiles" AfterTargets="Build">
@@ -67,10 +69,12 @@
       <LumioXbf Include="$(TargetDir)**\*.xbf" />
       <LumioFfmpegOut Include="$(RuntimeRoot)ffmpeg\*.dll" Condition="'$(RealCore)'=='true'" />
       <LumioVddOut Include="$(RuntimeRoot)vdd\*" />
+      <LumioSdlOut Include="$(RuntimeRoot)sdl\*" Condition="'$(RealCore)'=='true'" />
     </ItemGroup>
     <Copy SourceFiles="@(LumioXbf)" DestinationFiles="@(LumioXbf->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(LumioFfmpegOut)" DestinationFolder="$(PublishDir)ffmpeg" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(LumioVddOut)" DestinationFolder="$(PublishDir)vdd" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(LumioSdlOut)" DestinationFolder="$(PublishDir)sdl" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(TargetDir)Microsoft.UI.Xaml.Controls.pri" DestinationFiles="$(PublishDir)resources.pri" SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)Microsoft.UI.Xaml.Controls.pri')" />
   </Target>
 </Project>

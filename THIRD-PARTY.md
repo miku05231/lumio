@@ -11,6 +11,7 @@
 | Vortice.Windows 3.8 | Direct3D 和 DXGI | MIT | [amerkoleci/Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) |
 | Concentus 2.2 | Opus 声音编码 | BSD-3-Clause | [lostromb/concentus](https://github.com/lostromb/concentus) |
 | Nefarius.ViGEm.Client 1.21 | 虚拟手柄 | MIT | [nefarius/ViGEm.NET](https://github.com/nefarius/ViGEm.NET) |
+| SDL 3.4.22（1.3.0 起） | 读取电脑上接的手柄 | zlib，文本在 `sdl/LICENSE.txt` | [libsdl-org/SDL](https://github.com/libsdl-org/SDL) |
 | Virtual Display Driver（MttVDD） | 扩展屏 | MIT，文本在 `vdd/LICENSE.txt` | [VirtualDrivers/Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) |
 | nefcon | 安装驱动 | MIT，文本在 `vdd/LICENSE-nefcon.txt` | [nefarius/nefcon](https://github.com/nefarius/nefcon) |
 | adb（1.1.0 起） | 开启手机的完整控制 | Apache-2.0，文本在 `adb/NOTICE.txt` | [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) |

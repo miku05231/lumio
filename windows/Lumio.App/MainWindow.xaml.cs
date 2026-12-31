@@ -80,11 +80,13 @@ public sealed partial class MainWindow : Window
         _mark = new SlideMark(RailMark, true, 1.5f, "Teal");
         Rail.SizeChanged += (_, _) => PlaceMark(false);
 
+        // The registered combination or the covers themselves, whichever saw the keys.
+        HostPrivacy.Lifted += () => hub.Ui(() => hub.Say("隐私屏已关闭"));
         hub.Noticed += n =>
         {
             // The word appears where the person is, which may be a session in a window of its own.
             if (SessionWindow.Nearest(OnScreen) is { } own) own.Say(n.Text, n.Action, n.Run);
-            else if (_session == null) _notice.Show(n);
+            else if (_session is not { Leaving: false }) { _notice.Show(n); if (n.Keep && (!OnScreen || AfterSession != null)) _missed = n; }
             else _session.Say(n.Text, n.Action, n.Run);
         };
         hub.SessionsChanged += ShowLive;
@@ -93,6 +95,7 @@ public sealed partial class MainWindow : Window
         hub.PairingRequested += OnPairing;
         Root.ActualThemeChanged += (_, _) => PaintCaption();
         AppWindow.Closing += OnClosing;
+        VisibilityChanged2 += ShowMissed;
         AppWindow.Changed += (_, e) => { if (e.DidVisibilityChange || e.DidPresenterChange) VisibilityChanged2?.Invoke(); };
         Activated += (_, _) => VisibilityChanged2?.Invoke();
         AddKeys();
@@ -376,6 +379,16 @@ public sealed partial class MainWindow : Window
         else ((App)Application.Current).Quit();
     }
 
+    /// <summary>Said while no window was open, for example how a recording ended.</summary>
+    private Notice? _missed;
+
+    private void ShowMissed()
+    {
+        if (!OnScreen || AfterSession != null || _missed is not { } missed) return;
+        _missed = null;
+        _notice.Show(missed);
+    }
+
     public void OpenFromTray()
     {
         Chrome.BringForward();
@@ -386,7 +399,6 @@ public sealed partial class MainWindow : Window
     internal void FirePrivacyHotkey()
     {
         HostPrivacy.ForceOff();
-        if (_session == null) _hub.Say("隐私屏已关闭");
     }
 }
 

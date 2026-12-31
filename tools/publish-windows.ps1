@@ -18,7 +18,7 @@ function Fail([string]$message) {
 }
 
 $props = Get-Content (Join-Path $root 'windows\Directory.Build.props') -Raw -Encoding UTF8
-$version = '1.2.0'
+$version = '1.3.0'
 if ($props -match '<Version>([^<]+)</Version>') { $version = $Matches[1].Trim() }
 $dist = Join-Path $root 'dist'
 $outDir = Join-Path $dist $Folder
@@ -85,6 +85,14 @@ New-Item -ItemType Directory -Path (Join-Path $publishDir 'adb') -Force | Out-Nu
 foreach ($required in @('adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll', 'NOTICE.txt')) {
     if (-not (Test-Path (Join-Path $adb $required))) { Fail "runtime\adb\$required is missing (copy it from the Android platform-tools)" }
     Copy-Item -LiteralPath (Join-Path $adb $required) -Destination (Join-Path (Join-Path $publishDir 'adb') $required) -Force
+}
+
+# SDL, which reads the controllers of every maker (zlib licence, text beside it).
+$sdl = Join-Path $root 'runtime\sdl'
+New-Item -ItemType Directory -Path (Join-Path $publishDir 'sdl') -Force | Out-Null
+foreach ($required in @('SDL3.dll', 'LICENSE.txt')) {
+    if (-not (Test-Path (Join-Path $sdl $required))) { Fail "runtime\sdl\$required is missing (copy it from the SDL release for Windows x64)" }
+    Copy-Item -LiteralPath (Join-Path $sdl $required) -Destination (Join-Path (Join-Path $publishDir 'sdl') $required) -Force
 }
 
 # The licence travels with the program.

@@ -38,6 +38,28 @@ internal sealed class GpuSync : IDisposable
         return value;
     }
 
+    /// <summary>Whether everything before the mark is finished, without waiting.</summary>
+    public bool Reached(ulong value) => _fence != null ? _fence.CompletedValue >= value : _gpu.Context.IsDataAvailable(_queries[value % Slots]!);
+
+    /// <summary>Waits until the mark is reached, but not longer than until this clock time or until <paramref name="stop"/> is set.</summary>
+    public bool Wait(ulong value, long until, PreciseWaiter waiter, nint stop)
+    {
+        while (!Reached(value))
+        {
+            if (Clock.Now >= until) return false;
+            if (_fence == null)
+            {
+                if (waiter.Wait([stop], Math.Min(until, Clock.Now + Clock.FromMs(0.5))) == 0) return false;
+                continue;
+            }
+
+            _fence.SetEventOnCompletion(value, _event);
+            if (waiter.Wait([stop, _event.SafeWaitHandle.DangerousGetHandle()], until) == 0) return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Waits until the mark is reached. False after the timeout.</summary>
     public bool Wait(ulong value, int timeoutMs)
     {

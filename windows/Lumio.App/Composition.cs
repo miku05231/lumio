@@ -10,7 +10,7 @@ namespace Lumio.App;
 /// <summary>Everything the app needs from outside. DriverState and InstallDriver are separate because
 /// ILumioNode does not expose the virtual display driver. Extra holds resources the node borrows but
 /// does not own; the hub releases them after the node has stopped.</summary>
-public sealed record AppParts(ILumioNode Node, IThumbnailSource Thumbnail, Func<VirtualDisplayState> DriverState, Func<Task<string?>> InstallDriver, bool Demo, IDisposable? Extra = null);
+public sealed record AppParts(ILumioNode Node, IThumbnailSource Thumbnail, Func<VirtualDisplayState> DriverState, Func<Task<string?>> InstallDriver, bool Demo, IDisposable? Extra = null, Func<string, IMediaRecorder?>? Recorder = null);
 
 /// <summary>The only file that knows concrete implementations.</summary>
 public static class AppComposition
@@ -56,6 +56,8 @@ public static class AppComposition
             ISpeakerMute mute = Environment.GetEnvironmentVariable("LUMIO_TEST_SPEAKER") == "fake" ? new CountingSpeakerMute() : new MediaSpeakerMute();
             // Ctrl+Alt+P on the host always lifts the covers, even while a viewer is still connected.
             HostPrivacy.RealOff = () => privacy.On = false;
+            // The covers listen for it themselves: the registered combination may belong to another program.
+            privacy.Leave = HostPrivacy.ForceOff;
             try
             {
                 var media = new LumioMediaFactory();
@@ -73,7 +75,7 @@ public static class AppComposition
                     SpeakerMute = mute,
                     GamepadAvailable = () => InputSink.GamepadSupported,
                 });
-                return new AppParts(node, new GdiThumbnail(), () => displays.VirtualDisplay, DisplayDriver.InstallAsync, false, new RealResources(displays, clipboard, mute));
+                return new AppParts(node, new GdiThumbnail(), () => displays.VirtualDisplay, DisplayDriver.InstallAsync, false, new RealResources(displays, clipboard, mute), media.CreateRecorder);
             }
             catch
             {
@@ -85,7 +87,7 @@ public static class AppComposition
 #endif
         var demo = new DemoNode(options.State is "devices-empty" or "devices-search-none" or "files-empty");
         var state = VirtualDisplayState.DriverMissing;
-        return new AppParts(demo, new DemoThumbnail(), () => state, async () => { await Task.Delay(1800); state = VirtualDisplayState.Ready; return null; }, true);
+        return new AppParts(demo, new DemoThumbnail(), () => state, async () => { await Task.Delay(1800); state = VirtualDisplayState.Ready; return null; }, true, null, file => new DemoRecorder(file));
     }
 
 #if REAL_CORE

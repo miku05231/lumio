@@ -74,11 +74,14 @@ public static class FindingsTests
         session.SetBitrate(4000);
         await Check.Until(() => host.Node.Host.Format?.BitrateKbps == 4000, 3000, "the host status follows set bitrate");
         await Check.Until(() => session.Format is { BitrateKbps: 4000, Fps: 60 }, 3000, "the viewer is told the new bitrate with the new fps");
-        Check.Equal(5000, source.Format.BitrateKbps, "the encoder has not taken the bitrate yet");
-        Check.True(source.Bitrates.Contains(4000), "the encoder was asked for 4000 kbps");
+        // The bitrate is what goes over the network: the protection is part of it, so the encoder gets a little less.
+        int opened = RateController.EncoderFor(5000, RateController.InitialFecPercent, false);
+        Check.Equal(opened, source.Format.BitrateKbps, "the encoder has not taken the bitrate yet");
+        int asked = source.Bitrates.Last();
+        Check.True(asked is >= 4000 * 100 / 140 and <= 4000 * 100 / 105, $"the encoder was asked for its share of 4000 kbps ({asked})");
         source.AdoptDeferred();
         await Task.Delay(150);
-        Check.Equal(4000, source.Format.BitrateKbps, "the encoder has caught up with the bitrate");
+        Check.True(source.Format.BitrateKbps is >= 4000 * 100 / 140 and <= 4000 * 100 / 105, $"the encoder has caught up with the bitrate ({source.Format.BitrateKbps})");
         Check.Equal(4000, host.Node.Host.Format?.BitrateKbps ?? -1, "the host status keeps the bitrate");
         Check.Equal(4000, session.Format?.BitrateKbps ?? -1, "the viewer keeps the bitrate");
 

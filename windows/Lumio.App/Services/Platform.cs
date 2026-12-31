@@ -17,6 +17,7 @@ public sealed class SingleInstance : IDisposable
     private readonly Mutex _mutex;
     private readonly string _pipe;
     private readonly CancellationTokenSource _stop = new();
+    private bool _disposed;
     public bool First { get; }
     public event Action<string[]>? Called;
 
@@ -62,8 +63,12 @@ public sealed class SingleInstance : IDisposable
 
     public void Dispose()
     {
+        // Given back early when the program ends slowly, and once more at the very end.
+        if (_disposed) return;
+        _disposed = true;
         _stop.Cancel();
-        if (First) _mutex.ReleaseMutex();
+        try { if (First) _mutex.ReleaseMutex(); }
+        catch (ApplicationException) { /* from another thread than the one that made it: closing it is enough */ }
         _mutex.Dispose();
     }
 }

@@ -35,6 +35,64 @@ internal static class EncoderCommands
     }
 
     /// <summary>How fast convert + encode + decode are without a display in the way, for each setting that matters.</summary>
+    private sealed record RetuneResult(bool Ok, List<string> Failures, object Report) : IChecked;
+
+    /// <summary>A step of the bitrate must not cost a key frame: that is a picture ten times as large, at the very moment in which the
+    /// rate control is looking for the limit of the network.</summary>
+    public static object Retune(Options o)
+    {
+        var (width, height) = o.Size("size", 2560, 1440);
+        using var gpu = GpuDevice.ForViewer();
+        var failures = new List<string>();
+        var report = new List<object>();
+        var pictures = Enumerable.Range(0, 8).Select(i => TestPicture.Create(gpu, width, height, i * 11)).ToArray();
+        int[] rates = [20000, 20500, 22000, 30000, 12000, 20000, 60000, 5000, 24000];
+        foreach (var spec in EncoderCatalog.For(gpu))
+        {
+            using var encoder = new VideoEncoder(gpu, spec, new VideoFormat(spec.Codec, width, height, 120, rates[0]));
+            using var converter = new PictureConverter(gpu, width, height);
+            var keys = new List<string>();
+            var mbps = new List<string>();
+            // Every picture is decoded as well: a decoder must not notice anything of the change.
+            using var decoder = new VideoDecoder(gpu, spec.Codec);
+            using var sync = new GpuSync(gpu);
+            using var target = new GpuPicture(gpu, width, height, Format.B8G8R8A8_UNorm);
+            using var back = gpu.CreateTexture(width, height, Format.B8G8R8A8_UNorm, 0, Vortice.Direct3D11.ResourceUsage.Staging, Vortice.Direct3D11.CpuAccessFlags.Read);
+            var worst = 99.0;
+            int decoded = 0, sent = 0;
+            foreach (var (rate, step) in rates.Select((r, i) => (r, i)))
+            {
+                var live = step == 0 || encoder.TryRetune(120, rate);
+                if (!live) { keys.Add("not live"); break; }
+                var bytes = 0L;
+                for (var i = 0; i < 60; i++)
+                {
+                    var (luma, chroma) = encoder.NextTarget();
+                    using (gpu.Exclusive()) converter.Convert(pictures[i % 8], luma, chroma);
+                    encoder.Submit(step == 0 && i == 0, 0, (data, key, _) =>
+                    {
+                        bytes += data.Length;
+                        sent++;
+                        try { if (decoder.Decode(data, key)) { decoded++; decoder.Draw(target.Rtv); } }
+                        catch (FfmpegException ex) { failures.Add($"{spec.Name} at {rate}: {ex.Message}"); }
+                        if (key && (step > 0 || i > 0)) keys.Add($"{(step == 0 ? 0 : rates[step - 1])}->{rate}");
+                    });
+                }
+
+                sync.Wait(sync.Mark(), 500);
+                worst = Math.Min(worst, Quality.Psnr(TestPicture.Pixels(width, height, 59 % 8 * 11), Quality.Read(gpu, target.Texture, back, width, height), width, height));
+                mbps.Add($"{rate / 1000.0:0.#}:{bytes * 8 * 2 / 1e6:0.0}");
+            }
+
+            if (decoded != sent || worst < 30) failures.Add($"{spec.Name}: {decoded} of {sent} pictures decoded, worst picture {worst:0.0} dB");
+            report.Add(new { spec.Name, decoded, worstPsnrDb = Math.Round(worst, 1), keyFramesAt = keys, wantedAndReachedMbps = string.Join(" ", mbps) });
+            if (keys.Count > 0) failures.Add($"{spec.Name}: key frames at {string.Join(", ", keys)}");
+        }
+
+        foreach (var p in pictures) p.Dispose();
+        return new RetuneResult(failures.Count == 0, failures, new { encoders = report, quiet = NvencRetune.Counts.Quiet, odd = NvencRetune.Counts.Odd });
+    }
+
     public static object Speed(Options o)
     {
         var (width, height) = o.Size("size", 2560, 1440);

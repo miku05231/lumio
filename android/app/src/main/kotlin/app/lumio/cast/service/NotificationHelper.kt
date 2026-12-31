@@ -17,10 +17,12 @@ object NotificationHelper {
     const val CHANNEL_CAST = "lumio-cast"
     const val CHANNEL_TRANSFER = "lumio-transfers"
     const val CHANNEL_ALERT = "lumio-alerts"
+    const val CHANNEL_REQUEST = "lumio-requests"
     const val CAST_NOTIFICATION_ID = 4101
     const val TRANSFER_NOTIFICATION_ID = 4102
     const val CAST_REQUEST_ID = 4103
     const val TRANSFER_DONE_ID = 4104
+    const val PAIRING_ID = 4105
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -30,6 +32,8 @@ object NotificationHelper {
         })
         nm.createNotificationChannel(NotificationChannel(CHANNEL_TRANSFER, "文件传输", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ALERT, "通知", NotificationManager.IMPORTANCE_DEFAULT))
+        // Somebody waits for the answer, and not for long: these appear at the top of the screen.
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_REQUEST, "连接请求", NotificationManager.IMPORTANCE_HIGH))
     }
 
     private fun immutable(flags: Int) = flags or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -133,16 +137,24 @@ object NotificationHelper {
     }
 
     /** Somebody asks for this screen while the app is out of sight. */
-    fun castRequest(context: Context, name: String) = alert(context, "$name 想观看你的屏幕", "点这里打开流光，选择是否允许", CAST_REQUEST_ID)
+    fun castRequest(context: Context, name: String) = alert(context, "$name 想观看你的屏幕", "点这里打开流光，选择是否允许", CAST_REQUEST_ID, CHANNEL_REQUEST)
 
     fun cancelCastRequest(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(CAST_REQUEST_ID)
 
+    /** A new device asks to be let in while the app is out of sight; it waits a minute and a half for the answer. */
+    fun pairing(context: Context, name: String) = alert(context, "$name 想连接这台手机", "点这里打开流光，核对两边的数字", PAIRING_ID, CHANNEL_REQUEST)
+
+    fun cancelPairing(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(PAIRING_ID)
+
     /** A notice while the app is in front; also used for clipboard/rumble events. */
-    fun alert(context: Context, title: String, text: String, id: Int = text.hashCode()) {
+    fun alert(context: Context, title: String, text: String, id: Int = text.hashCode(), channel: String = CHANNEL_ALERT) {
         try {
-            val n = Notification.Builder(context, CHANNEL_ALERT)
+            val n = Notification.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_stat_lumio).setContentTitle(title).setContentText(text)
-                .setAutoCancel(true).setContentIntent(openApp(context)).build()
+                .setAutoCancel(true).setContentIntent(openApp(context))
+                // While the screen is shared Android empties every notification that is not public. A request holds no secret: the digits are in the app.
+                .setVisibility(if (channel == CHANNEL_REQUEST) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
+                .build()
             context.getSystemService(NotificationManager::class.java).notify(id, n)
         } catch (_: SecurityException) {}
     }

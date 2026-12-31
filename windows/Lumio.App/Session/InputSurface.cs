@@ -233,67 +233,28 @@ internal static unsafe class SwapChainNative
     }
 }
 
-/// <summary>Sends local game controllers to the host. Polls at 250 Hz only while it is running.</summary>
+/// <summary>Passes the controllers of this computer to the session while its picture has the focus.</summary>
 internal sealed class GamepadPump : IDisposable
 {
-    [StructLayout(LayoutKind.Sequential)] private struct XState { public uint Packet; public ushort Buttons; public byte Lt, Rt; public short Lx, Ly, Rx, Ry; }
-    [StructLayout(LayoutKind.Sequential)] private struct XRumble { public ushort Low, High; }
-    [DllImport("xinput1_4.dll")] private static extern uint XInputGetState(uint pad, out XState state);
-    [DllImport("xinput1_4.dll")] private static extern uint XInputSetState(uint pad, in XRumble rumble);
-
+#if REAL_CORE
     private readonly IViewerSession _session;
-    private readonly Func<bool> _wanted;
-    private readonly ManualResetEventSlim _stop = new();
-    private readonly Thread _thread;
+    private readonly Lumio.Media.GamepadReader _reader;
 
     public GamepadPump(IViewerSession session, Func<bool> wanted)
     {
-        (_session, _wanted) = (session, wanted);
-        session.Rumble += OnRumble;
-        _thread = new Thread(Run) { IsBackground = true, Name = "Lumio gamepad" };
-        _thread.Start();
-    }
-
-    private static void OnRumble(int pad, ushort low, ushort high) { if (pad is >= 0 and < 4) XInputSetState((uint)pad, new XRumble { Low = low, High = high }); }
-
-    private void Run()
-    {
-        var last = new uint[4];
-        var there = new bool[4];
-        long look = 0;
-        while (true)
-        {
-            bool any = false;
-            if (_wanted())
-            {
-                // Asking for a missing pad is slow, so empty places are only checked every two seconds.
-                bool search = Environment.TickCount64 >= look;
-                if (search) look = Environment.TickCount64 + 2000;
-                for (uint i = 0; i < 4; i++)
-                {
-                    if (!there[i] && !search) continue;
-                    there[i] = XInputGetState(i, out var s) == 0;
-                    if (!there[i]) continue;
-                    any = true;
-                    if (s.Packet == last[i]) continue;
-                    last[i] = s.Packet;
-                    _session.Gamepad((int)i, new PadState(s.Buttons, s.Lt, s.Rt, s.Lx, s.Ly, s.Rx, s.Ry));
-                }
-            }
-            else
-            {
-                // Let go of everything when the picture loses the focus.
-                for (int i = 0; i < 4; i++) if (last[i] != 0) { last[i] = 0; _session.Gamepad(i, default); }
-            }
-            if (_stop.Wait(any ? 4 : 500)) return;
-        }
+        _session = session;
+        _reader = new((int pad, in PadState state) => session.Gamepad(pad, state), wanted);
+        session.Rumble += _reader.Rumble;
     }
 
     public void Dispose()
     {
-        _session.Rumble -= OnRumble;
-        _stop.Set();
-        _thread.Join(1000);
-        for (uint i = 0; i < 4; i++) XInputSetState(i, default);
+        _session.Rumble -= _reader.Rumble;
+        _reader.Dispose();
     }
+#else
+    public GamepadPump(IViewerSession session, Func<bool> wanted) { } // the demo has nobody to play with
+
+    public void Dispose() { }
+#endif
 }

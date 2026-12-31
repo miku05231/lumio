@@ -127,11 +127,12 @@ class SettingsStore(private val file: File) {
     }
 
     private fun save() {
-        val text = synchronized(this) {
-            Json.write(mapOf("settings" to _values.value.toJson(), "devices" to devices.mapValues { it.value.toJson() }))
-        }
         writer.execute {
             try {
+                // Read here and not by the caller: of two changes at the same moment the newer state must be the last one written.
+                val text = synchronized(this) {
+                    Json.write(mapOf("settings" to _values.value.toJson(), "devices" to devices.mapValues { it.value.toJson() }))
+                }
                 writeAtomically(file, text.toByteArray())
             } catch (e: IOException) {
                 Log.e("Settings", "not saved", e)

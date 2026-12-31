@@ -21,6 +21,8 @@ public sealed class WindowChrome : IDisposable
     public nint Hwnd { get; }
     public AppWindow App => _window.AppWindow;
     public double Scale => Native.GetDpiForWindow(Hwnd) / 96.0;
+    /// <summary>Refresh rate of the monitor that shows most of this window; 0 when Windows does not say.</summary>
+    public int Hz => Native.RefreshRate(Hwnd);
     public bool FullScreen { get; private set; }
     /// <summary>Client width / height kept while the user drags an edge; 0 for free sizing.</summary>
     public double Aspect { get; set; }
@@ -28,6 +30,7 @@ public sealed class WindowChrome : IDisposable
     public double AspectTop { get; set; }
 
     public event Action<int, int>? RawMouse;
+    internal void RaiseRawMouse(int dx, int dy) => RawMouse?.Invoke(dx, dy);
     public event Action<bool>? FullScreenChanged;
     public event Action<bool>? ActiveChanged;
     public event Action<int>? Hotkey;

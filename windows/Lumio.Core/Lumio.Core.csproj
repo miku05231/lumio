@@ -3,5 +3,6 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <ProjectReference Include="..\Lumio.Contracts\Lumio.Contracts.csproj" />
     <InternalsVisibleTo Include="Lumio.Tests" />
+    <InternalsVisibleTo Include="Lumio.Link" />
   </ItemGroup>
 </Project>

@@ -113,12 +113,21 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
             node.transfers.collect { list -> publishTransferNotifications(list) }
         }
         scope.launch {
+            node.pairing.collect { tellAboutPairing() }
+        }
+        scope.launch {
             settings.values.collect { try { node.announce() } catch (_: Exception) {} }
         }
         scope.launch {
             combine(settings.values.map { it.allowControl }, ShellControl.available) { allowed, helper -> allowed to helper }
                 .distinctUntilChanged().drop(1).collect { node.refreshCaps() }
         }
+    }
+
+    /** The question is in the app; while nobody can see or touch it there, a notification leads to it. Call on the main thread when that changes. */
+    fun tellAboutPairing() {
+        val request = node.pairing.value
+        if (request != null && (!inFront || inPip)) NotificationHelper.pairing(app, request.deviceName) else NotificationHelper.cancelPairing(app)
     }
 
     fun stop() {

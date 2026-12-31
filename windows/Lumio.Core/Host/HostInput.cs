@@ -16,6 +16,8 @@ sealed class HostInput : IDisposable
 
     readonly Func<IInputSink> _factory;
     readonly Action<int, ushort, ushort> _rumble;
+    readonly Action _acts;
+    readonly bool[] _padAway = new bool[4];
     readonly ILog _log;
     readonly LogThrottle _faults;
     readonly InputReceiver _receiver;
@@ -29,12 +31,14 @@ sealed class HostInput : IDisposable
     bool _held;
     long _lastHeard = Clock.Now;
 
-    public HostInput(Func<IInputSink> factory, DisplayInfo target, bool enabled, Action<int, ushort, ushort> rumble, ILog log)
+    /// <param name="acts">Somebody does something: the picture will change soon. Not called for a controller that only lies there.</param>
+    public HostInput(Func<IInputSink> factory, DisplayInfo target, bool enabled, Action<int, ushort, ushort> rumble, Action acts, ILog log)
     {
         _factory = factory;
         _target = target;
         _enabled = enabled;
         _rumble = rumble;
+        _acts = acts;
         _log = log;
         _faults = new LogThrottle(log, "input");
         _receiver = new InputReceiver(Apply);
@@ -170,10 +174,18 @@ sealed class HostInput : IDisposable
         return _sink = sink;
     }
 
+    bool Acts(in InputEvent e)
+    {
+        if (e.Kind != InputKind.Gamepad || (uint)e.A >= 4) return true;
+        bool before = _padAway[e.A];
+        return (_padAway[e.A] = !e.Pad.AtRest) || before;
+    }
+
     void Apply(InputEvent e)
     {
         if (e.Kind == InputKind.ReleaseAll) { Release(); return; }
         if (Sink() is not { } s) return;
+        if (Acts(e)) _acts();
         switch (e.Kind)
         {
             case InputKind.PointerAbsolute: s.PointerAbsolute(e.A / 65535.0, e.B / 65535.0); break;

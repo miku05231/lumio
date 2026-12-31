@@ -36,6 +36,7 @@ sealed class ViewerMedia : IReassemblySink, IDisposable
     public uint LastAudio { get; private set; }
     public long LastSubmitTicks;
     bool _pictureSeen;
+    volatile IMediaRecorder? _recorder;
 
     public ViewerMedia(ControlLink link, MediaKeys keys, int port, int maxDatagram, VideoFormat format, uint audioBase,
         IVideoPresenter presenter, IAudioSink audio, DatagramTap? tap, ILog log, Action onFirstPicture)
@@ -67,6 +68,40 @@ sealed class ViewerMedia : IReassemblySink, IDisposable
         ];
         foreach (var t in _threads) { t.IsBackground = true; t.Name = "Lumio viewer media"; t.Start(); }
         link.RttMeasured += OnRtt;
+    }
+
+    /// <summary>Gets a copy of everything from its next key frame on.</summary>
+    public IMediaRecorder? Recorder
+    {
+        get => _recorder;
+        set
+        {
+            _recorder = value;
+            // Asked for without starting the reassembly again, so the picture on the screen does not stop.
+            if (value != null) _link.Post(new IdrMsg { LastGood = uint.MaxValue });
+        }
+    }
+
+    /// <summary>For the recorder: the last picture still stands on the other side.</summary>
+    public void Alive(long ticks)
+    {
+        if (_recorder == null) return;
+        Keep(r => r.Alive(ticks));
+        // A computer sends key frames only when they are asked for. In a file there must be some, or nobody can jump to a place in it.
+        if (Clock.ToMs(ticks - Volatile.Read(ref _lastKey)) < KeyEachMs) return;
+        Volatile.Write(ref _lastKey, ticks);
+        _link.Post(new IdrMsg { LastGood = uint.MaxValue });
+    }
+
+    const double KeyEachMs = 4500;
+    long _lastKey;
+
+    // A recorder that fails must never cost the picture or the sound.
+    void Keep(Action<IMediaRecorder> what)
+    {
+        if (_recorder is not { } r) return;
+        try { what(r); }
+        catch (Exception e) { _recorder = null; _faults.Warn("recorder failed", e); }
     }
 
     public VideoReassembler.Totals Totals => _frames.Snapshot();
@@ -104,6 +139,9 @@ sealed class ViewerMedia : IReassemblySink, IDisposable
                     if ((int)(number - LastAudio) > 0) LastAudio = number;
                     try { _audio.Submit(number, payload[4..]); }
                     catch (Exception e) { _faults.Warn("sound not accepted", e); }
+                    if (_recorder is { } sound)
+                        try { sound.Audio(number, payload[4..], Clock.Now); }
+                        catch (Exception e) { _recorder = null; _faults.Warn("recorder failed", e); }
                     break;
                 case MediaType.Probe when payload.Length >= 4:
                     Schedule(_frames.Probe(BinaryPrimitives.ReadUInt32BigEndian(payload), Clock.Now));
@@ -232,6 +270,8 @@ sealed class ViewerMedia : IReassemblySink, IDisposable
                 continue;
             }
             ApplyFormat(frame);
+            if (frame.Key) Volatile.Write(ref _lastKey, frame.CompleteTicks);
+            Keep(r => r.Video(frame.Data, frame.Key, frame.CompleteTicks, _configured));
             bool shown = false;
             try
             {

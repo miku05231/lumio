@@ -71,7 +71,8 @@ class LumioNode(
     var onCastSettled: (next: String?) -> Unit = {}
     private val waiting = ArrayList<String>()
 
-    @Volatile private var hosting = false
+    @Volatile internal var hosting = false
+        private set
     private val castRefusals = AtomicInteger()
 
     /** The owner does not want to show the screen: everybody who waits for it is told so. */
@@ -133,6 +134,7 @@ class LumioNode(
     fun setHosting(on: Boolean) {
         if (hosting == on) return
         hosting = on
+        hub?.forgetViewer()
         if (!on) hub?.endAll("对方停止了投屏")
         updateHost()
         announce()
@@ -359,6 +361,20 @@ class LumioNode(
         if (h == null || s == null) {
             c.send("failed", "code" to "unsupported", "message" to "这台设备不能投屏")
             return
+        }
+        if (hosting && h.resting && start.str("role") == ViewerRole.WATCH.wire) {
+            c.send("failed", "code" to "idle", "message" to "对方现在没有在共享画面")
+            return
+        }
+        if (hosting && !h.admits(c.peerFingerprintHex)) {
+            // The screen is kept ready for another device that has just left. This one needs an answer of its own.
+            s.stop()
+            val end = System.nanoTime() + 3_000_000_000L
+            while (hosting && System.nanoTime() < end) if (next(inbox, 50)?.str("t") in listOf(CLOSED_TYPE, "stop")) return
+            if (hosting) {
+                c.send("failed", "code" to "busy", "message" to "对方刚结束投屏，请稍后再试")
+                return
+            }
         }
         if (!hosting) {
             c.send("waiting", "message" to "请在“${config.deviceName}”上同意投屏")

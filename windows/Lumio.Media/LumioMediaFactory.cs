@@ -48,4 +48,5 @@ public sealed class LumioMediaFactory : IMediaFactory
     public IAudioSource CreateAudioSource() => new AudioSource();
     public IVideoPresenter CreatePresenter() => new VideoPresenter();
     public IAudioSink CreateAudioSink() => new AudioSink();
+    public IMediaRecorder? CreateRecorder(string file) => new SessionRecorder(file);
 }

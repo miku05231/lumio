@@ -32,6 +32,14 @@ interface HostSource {
     /** Starts capture and encoding for the first viewer, or throws [HostRefused]. */
     fun start(request: StreamRequest, viewerName: String, output: HostOutput): VideoFormat
     fun stop()
+    /**
+     * The last viewer is gone but may be back within [ms] milliseconds: after a change of codec or size, or when its network
+     * failed. The permission of the owner is kept for that long, nothing is captured meanwhile. [start] ends the rest,
+     * otherwise it becomes a [stop].
+     */
+    fun rest(ms: Long) = stop()
+    /** The time of [rest] is over. Timers stand still while a phone sleeps, so this is asked before anybody is let in again. */
+    fun restExpired(): Boolean = false
     fun requestKeyFrame()
     fun setBitrate(kbps: Int)
     fun setFps(fps: Int)
@@ -67,6 +75,17 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
     private var speakerMuted = false
     private val random = SecureRandom()
 
+    /** The device the owner agreed to. While nobody watches, only this one may come back without a new question. */
+    private var lastViewer: String? = null
+    val resting: Boolean get() = synchronized(lock) { !running && lastViewer != null }
+
+    /** False: the owner agreed to show the screen to another device, not to this one. */
+    fun admits(fingerprint: String): Boolean = synchronized(lock) {
+        running || lastViewer == null || (lastViewer == fingerprint && !source.restExpired())
+    }
+    /** Casting began or ended: everything before is over. */
+    fun forgetViewer() = synchronized(lock) { lastViewer = null }
+
     val busy: Boolean get() = peers.isNotEmpty()
     val allowClipboard: Boolean get() = node.config.allowClipboard
 
@@ -85,6 +104,19 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
         val role = if (start.str("role") == ViewerRole.WATCH.wire) ViewerRole.WATCH else ViewerRole.CONTROL
         val peer: HostPeer
         synchronized(lock) {
+            // A viewer whose network changed is back before its old connection is known to be dead.
+            for (old in peers.filter { it.connection.peerFingerprintHex == connection.peerFingerprintHex }) {
+                old.replaced = true
+                peers.remove(old)
+                old.end("这台设备重新建立了连接")
+                old.close()
+            }
+            // What it wants now may be another size or codec than before.
+            if (running && peers.isEmpty()) {
+                running = false
+                source.rest(REST_LOST_MS)
+                unmute()
+            }
             if (peers.size >= MAX_VIEWERS) throw HostRefused("busy", "观看这台设备的人已经满了")
             val currentController = peers.firstOrNull { it.controlling }
             val asController = when (role) {
@@ -112,6 +144,7 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
             do { id = random.nextInt() } while (peers.any { it.streamId == id and 0xFFFF })
             peer = HostPeer(this, connection, source, viewerName, request, id, f, udp, random, asController)
             peers.add(peer)
+            if (asController) lastViewer = connection.peerFingerprintHex
             // A new controller takes over the encoder after an earlier controller left the watchers.
             if (wasRunning && asController) {
                 applyRate()
@@ -119,6 +152,7 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
             }
         }
         Log.i(TAG, "$viewerName watches, ${format?.codec?.label} ${format?.width}x${format?.height}")
+        var left = false
         try {
             val f = format!!
             connection.send(
@@ -131,14 +165,14 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
             )
             notifyViewers()
             node.updateHost()
-            peer.run(inbox, closedType, onImage)
+            left = peer.run(inbox, closedType, onImage)
         } finally {
             peer.close()
             var lockOnEnd = false
             synchronized(lock) {
                 peers.remove(peer)
-                lockOnEnd = peer.lockOnEnd && source.caps().power
-                if (peers.isEmpty()) shutdown() else {
+                lockOnEnd = !peer.replaced && peer.lockOnEnd && source.caps().power
+                if (peers.isEmpty()) shutdown(if (left) REST_LEFT_MS else REST_LOST_MS) else {
                     applyRate()
                     applyMute()
                     notifyViewers()
@@ -195,18 +229,21 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
         return c
     }
 
-    private fun shutdown() {
+    private fun shutdown(restMs: Long) {
         if (running) {
             running = false
-            source.stop()
+            if (node.hosting) source.rest(restMs) else source.stop()
         }
         channel?.close()
         channel = null
         format = null
-        if (speakerMuted) {
-            speakerMuted = false
-            source.setSpeakerMuted(false)
-        }
+        unmute()
+    }
+
+    private fun unmute() {
+        if (!speakerMuted) return
+        speakerMuted = false
+        source.setSpeakerMuted(false)
     }
 
     fun endAll(reason: String) {
@@ -312,6 +349,9 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
     private companion object {
         const val TAG = "Host"
         const val MAX_VIEWERS = 4
+        /** A viewer that says goodbye may do so only to begin again with other values. */
+        const val REST_LEFT_MS = 10_000L
+        const val REST_LOST_MS = 30_000L
     }
 }
 
@@ -321,6 +361,8 @@ internal class HostPeer(
     val request: StreamRequest, val sessionId: Int, format: VideoFormat, private val channel: DatagramChannel, random: SecureRandom,
     val controlling: Boolean,
 ) {
+    /** The same device has a newer connection. */
+    @Volatile var replaced = false
     val streamId = sessionId and 0xFFFF
     val key = ByteArray(16).also(random::nextBytes)
     val salt = ByteArray(4).also(random::nextBytes)
@@ -431,11 +473,13 @@ internal class HostPeer(
         connection.finish()
     }
 
-    fun run(inbox: LinkedBlockingQueue<JsonObject>, closedType: String, onImage: (Long, Long) -> Unit) {
+    /** Returns when the viewer is gone: true when it said so, false when the connection broke. */
+    fun run(inbox: LinkedBlockingQueue<JsonObject>, closedType: String, onImage: (Long, Long) -> Unit): Boolean {
         while (true) {
             val m = inbox.poll(60, TimeUnit.SECONDS) ?: continue
             when (m.str("t")) {
-                closedType, "stop" -> return
+                closedType -> return false
+                "stop" -> return true
                 "idr" -> hub.requestKeyFrame()
                 "stats" -> onStats(m)
                 "set" -> if (hub.isController(this)) onSet(m) else onWatcherSet(m)

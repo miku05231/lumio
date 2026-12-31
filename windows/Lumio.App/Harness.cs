@@ -19,7 +19,7 @@ internal sealed class Harness
     [
         "devices", "devices-empty", "pairing-host", "files", "files-empty", "settings",
         "session-pairing", "session", "session-dock", "session-quality", "session-shortcuts",
-        "session-stats", "session-reconnecting", "session-ended", "tour", "badge",
+        "session-stats", "session-recording", "session-advice", "session-reconnecting", "session-ended", "tour", "badge",
     ];
 
     private readonly Hub _hub;
@@ -50,7 +50,7 @@ internal sealed class Harness
             return;
         }
         if (o.Shot == null && o.Burst == null) { Finish(0); return; }
-        ArmWatchdog(o.Shot != null && o.Burst == null && o.State != "tour" ? 8700 : 60000);
+        ArmWatchdog(o.Shot != null && o.Burst == null && o.State != "tour" ? (o.State == "session-advice" ? 22000 : 8700) : 60000);
         int exit = 0;
         try
         {
@@ -224,6 +224,8 @@ internal sealed class Harness
             case "session-quality":
             case "session-shortcuts":
             case "session-stats":
+            case "session-recording":
+            case "session-advice":
             case "session-reconnecting":
             case "session-ended":
                 await PrepareSession(state);
@@ -283,6 +285,16 @@ internal sealed class Harness
                 await Delay(2600);
                 await Until(() => view.Stats.HasSample, 4000, "first statistics sample");
                 view.Stats.Toggle();
+                await Delay(420);
+                break;
+            case "session-recording":
+                view.ToggleRecording();
+                await Delay(3300);
+                break;
+            case "session-advice":
+                demo.Trouble = s => s with { LossPercent = 12.4, Fps = 41, RttMs = 38 };
+                await Until(() => view.Advice.Shown != null, 16000, "an advice");
+                view.Dock.HideAtOnce();
                 await Delay(420);
                 break;
             case "session-reconnecting":

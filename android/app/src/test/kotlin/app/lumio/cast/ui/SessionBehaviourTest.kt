@@ -2,6 +2,7 @@ package app.lumio.cast.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -69,6 +70,29 @@ class SessionBehaviourTest {
     @Test fun theEditorLooksLikeThisInLandscape() {
         session { padVisible = true; padEditing = true }
         compose.onRoot().captureRoboImage(File(System.getProperty("lumio.screens")!!, "session-gamepad-edit-light-landscape.png").absolutePath)
+    }
+
+    @Test fun aTapWithoutMovingPressesDpadAndTriggers() {
+        val ui = session { padVisible = true }
+        fun hold(at: androidx.compose.ui.test.TouchInjectionScope.() -> Offset) {
+            compose.onRoot().performTouchInput { down(at()) }
+            compose.waitForIdle()
+        }
+        fun release() { compose.onRoot().performTouchInput { up() }; compose.waitForIdle() }
+        val pad = ui.padLayout.controls.first { it.kind == app.lumio.cast.session.ControlKind.DPAD }
+        hold { Offset(width * pad.x, height * pad.y - 40.dp.toPx()) }
+        assertEquals(app.lumio.core.PadButton.UP, ui.pad.buttons)
+        release()
+        assertEquals("a game must get to see the shortest tap", app.lumio.core.PadButton.UP, ui.pad.buttons)
+        compose.mainClock.advanceTimeBy(60)
+        assertEquals(0, ui.pad.buttons)
+        val trigger = ui.padLayout.controls.first { it.label == "LT" }
+        hold { Offset(width * trigger.x, height * trigger.y) }
+        assertTrue("${ui.pad.lt}", ui.pad.lt > 240)
+        release()
+        assertTrue("${ui.pad.lt}", ui.pad.lt > 240)
+        compose.mainClock.advanceTimeBy(60)
+        assertEquals(0, ui.pad.lt)
     }
 
     @Test fun aStickPushedUpSaysUp() {

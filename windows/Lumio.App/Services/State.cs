@@ -20,6 +20,8 @@ public sealed class UiState
     public bool TrayHintShown { get; set; }
     public bool SessionsInOwnWindow { get; set; }
     public double Volume { get; set; } = 1;
+    /// <summary>Picture values that were chosen during a session, by device id; other devices follow the general settings.</summary>
+    public Dictionary<string, DevicePicture> Pictures { get; set; } = [];
     /// <summary>The notice in the corner stays as long as somebody uses this computer; otherwise it goes away after a few seconds.</summary>
     public bool KeepBadge { get; set; } = true;
     /// <summary>Combo text by action: release, fullscreen, mute, small, end, boss.</summary>

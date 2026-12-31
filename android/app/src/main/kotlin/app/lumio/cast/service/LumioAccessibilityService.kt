@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Path
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -237,6 +238,15 @@ class LumioAccessibilityService : AccessibilityService(), InputTarget {
     }
 
     fun typeIntoFocusedField(text: String) {
+        // From Android 13 on a service may write like a keyboard: at the cursor, in every field that takes a keyboard.
+        if (Build.VERSION.SDK_INT >= 33 && inputMethod?.currentInputStarted == true) {
+            val field = inputMethod?.currentInputConnection
+            if (field != null) {
+                field.commitText(text, 1, null)
+                Log.i(TAG, "text: written like a keyboard")
+                return
+            }
+        }
         val root = rootInActiveWindow
         var node = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (node == null) node = root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
@@ -251,6 +261,7 @@ class LumioAccessibilityService : AccessibilityService(), InputTarget {
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
+        Log.i(TAG, "text: set as the content of a ${node.className}")
         node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)

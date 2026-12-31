@@ -7,6 +7,9 @@ public static class HostPrivacy
     /// <summary>Set by the real composition to switch off the actual screen.</summary>
     public static Action? RealOff { get; set; }
 
+    /// <summary>Somebody here has taken the covers away. May come from any thread.</summary>
+    public static event Action? Lifted;
+
     public static void Set(bool on) => On = on;
 
     public static void ForceOff()
@@ -14,5 +17,6 @@ public static class HostPrivacy
         On = false;
         try { RealOff?.Invoke(); }
         catch (Exception e) { Log.Error("privacy hotkey", e); }
+        Lifted?.Invoke();
     }
 }

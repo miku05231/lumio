@@ -95,6 +95,11 @@ enum class AppTab(val label: String, val route: String, val icon: ImageVector) {
     SETTINGS("设置", "settings", Icons.Rounded.Settings),
 }
 
+/** Android 14 and later would first offer a single app, which is not what anybody means here. */
+private fun wholeScreen(manager: MediaProjectionManager): Intent =
+    if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+    else manager.createScreenCaptureIntent()
+
 /**
  * The application shell: theme, edge-to-edge chrome, four tabs and the device-to-session
  * shared-bounds transition. Service consent, capture and session networking live in the runtime.
@@ -156,7 +161,7 @@ fun LumioRoot(runtime: LumioRuntime) {
             Toast.makeText(context, "未允许录音权限，本次只共享画面，不共享系统声音。", Toast.LENGTH_LONG).show()
         }
         // A declined audio permission still lets the user cast; the source keeps sendsAudio false.
-        try { projectionManager?.let { projectionLauncher.launch(it.createScreenCaptureIntent()) } } catch (_: Exception) {}
+        try { projectionManager?.let { projectionLauncher.launch(wholeScreen(it)) } } catch (_: Exception) {}
     }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Even when notification permission is declined the user can cast; the system task
@@ -168,7 +173,7 @@ fun LumioRoot(runtime: LumioRuntime) {
             // with a video-only stream if the user declines.
             try { audioLauncher.launch(Manifest.permission.RECORD_AUDIO) } catch (_: Exception) {}
         } else {
-            try { projectionManager?.let { projectionLauncher.launch(it.createScreenCaptureIntent()) } } catch (_: Exception) {}
+            try { projectionManager?.let { projectionLauncher.launch(wholeScreen(it)) } } catch (_: Exception) {}
         }
     }
     val beginCapture: () -> Unit = {
@@ -181,7 +186,7 @@ fun LumioRoot(runtime: LumioRuntime) {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             } else if (projectionManager != null && !casting) {
-                projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+                projectionLauncher.launch(wholeScreen(projectionManager))
             }
         } catch (e: Exception) {
             NotificationHelper.alert(context, "无法开始投屏", e.message ?: "系统没有提供屏幕录制服务")
@@ -215,6 +220,8 @@ fun LumioRoot(runtime: LumioRuntime) {
                 }
             }
         }
+
+        pairing?.let { request -> IncomingPairingDialog(request) { request.answer(it) } }
 
         if (pendingCaster != null) {
             AlertDialog(
@@ -294,14 +301,12 @@ fun LumioRoot(runtime: LumioRuntime) {
                                     AppTab.DEVICES -> DevicesScreen(
                                         devices = devices,
                                         localDeviceId = runtime.node.identity.deviceId,
-                                        pairingRequest = pairing,
                                         discovering = runtime.node.discovering,
                                         onRefresh = { try { runtime.node.refresh() } catch (_: Exception) {} },
                                         onConnect = { if (it.online) runtime.connect(it) else runtime.wakeAndConnect(it) },
                                         canWake = runtime::canWake,
                                         waking = waking,
                                         onWatch = { runtime.connect(it, ViewerRole.WATCH) },
-                                        onAnswerPairing = { accept -> runtime.node.pairing.value?.answer(accept) },
                                         modifier = Modifier.fillMaxSize().alpha(1f - backProgress * 0.12f),
                                         sharedModifier = sharedModifier,
                                     )

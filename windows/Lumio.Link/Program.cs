@@ -1,6 +1,6 @@
 // Real transport and real media without the user interface: one side hosts, the other views.
-//   Lumio.Link host --allow <viewer ip> [--seconds 60] [--listen <ip>] [--motion] [--name <shown name>]   buttons and touches are listed with their times
-//   Lumio.Link view <ip[:port]> [--seconds 20] [--codec hevc|h264|av1] [--fps 60] [--size 1920x1080] [--mbps 0] [--no-window] [--no-audio] [--input-test] [--vary-bitrate]
+//   Lumio.Link host --allow <viewer ip> [--seconds 60] [--listen <ip>] [--motion] [--name <shown name>] [--tell <ip:port>]   buttons and touches are listed with their times
+//   Lumio.Link view <ip[:port]> [--seconds 20] [--codec hevc|h264|av1] [--fps 60] [--size 1920x1080] [--mbps 0] [--no-window] [--no-audio] [--input-test] [--vary-bitrate] [--record file.mp4] [--lowest-delay] [--do "3 tap 0.5 0.2; 5 text hello; 6 key 13; 8 system 1"]   (seconds after the first picture)
 // The host only counts remote input. It never injects it, and never touches clipboard, power or privacy screen.
 using System.Diagnostics;
 using System.Globalization;
@@ -11,6 +11,7 @@ using Lumio.Link;
 using Lumio.Media;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+Console.OutputEncoding = System.Text.Encoding.UTF8;
 var argv = args.ToList();
 string? Text(string name) { var i = argv.IndexOf(name); return i >= 0 && i + 1 < argv.Count ? argv[i + 1] : null; }
 int Number(string name, int fallback) => int.TryParse(Text(name), out var n) ? n : fallback;
@@ -28,6 +29,7 @@ await using var node = new LumioNode(new LumioNodeOptions(data, new LumioMediaFa
     Power = new NoPower(),
     ListenAddress = Text("--listen") is { } l ? IPAddress.Parse(l) : null,
     DiscoveryPort = Flag("--no-discovery") ? 0 : LumioNodeOptions.DefaultDiscoveryPort,
+    DiscoveryPeers = Text("--tell") is { } told ? [IPEndPoint.Parse(told)] : [], // an emulator hears no broadcasts
     ControlPort = role == "host" ? LumioNodeOptions.DefaultControlPort : 0,
     MediaPort = role == "host" ? LumioNodeOptions.DefaultMediaPort : 0
 });
@@ -92,7 +94,11 @@ session.Notice += t => Say("notice: " + t);
 session.Presenter.Resize(1280, 720, 1, 1);
 CompositionWindow? window = Flag("--no-window") ? null : new CompositionWindow(session.Presenter.SwapChain, 80, 80, 1280, 720);
 double? streamingAt = null;
+session.Presenter.LowestDelay = Flag("--lowest-delay");
+IMediaRecorder? recorder = null;
+string? recordFailed = null;
 var varied = 0;
+var steps = new Queue<string[]>((Text("--do") ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(s => s.Split(' ', 3)));
 while (true)
 {
     await Task.Delay(20);
@@ -101,6 +107,34 @@ while (true)
     if (phase == SessionPhase.Streaming) streamingAt ??= clock.Elapsed.TotalSeconds;
     if (streamingAt is { } at)
     {
+        if (recorder == null && Text("--record") is { } file)
+        {
+            recorder = new LumioMediaFactory().CreateRecorder(Path.GetFullPath(file))!;
+            recorder.Failed += why => recordFailed = why;
+            session.Record(recorder);
+        }
+
+        while (steps.TryPeek(out var step) && clock.Elapsed.TotalSeconds - at >= double.Parse(step[0]))
+        {
+            steps.Dequeue();
+            Say("does " + string.Join(' ', step));
+            var what = step.ElementAtOrDefault(2) ?? "";
+            switch (step[1])
+            {
+                case "tap":
+                    var place = what.Split(' ').Select(double.Parse).ToArray();
+                    session.PointerAbsolute(place[0], place[1]);
+                    session.Button(1, true, place[0], place[1]);
+                    await Task.Delay(60);
+                    session.Button(1, false, place[0], place[1]);
+                    break;
+                case "text": session.SendText(what); break;
+                case "key": session.Key(ushort.Parse(what), 0, true); await Task.Delay(40); session.Key(ushort.Parse(what), 0, false); break;
+                case "system": session.SystemAction(byte.Parse(what)); break;
+                default: Say("unknown step"); break;
+            }
+        }
+
         if (Flag("--input-test"))
         {
             var t = clock.Elapsed.TotalSeconds;
@@ -110,10 +144,19 @@ while (true)
         }
 
         // Encoders without live bit rate are closed and opened again for this.
-        if (Flag("--vary-bitrate")) { var step = (int)((clock.Elapsed.TotalSeconds - at) / 1.2); if (step != varied) { varied = step; session.SetBitrate(step % 2 == 0 ? 6000 : 14000); } }
+        if (Flag("--vary-bitrate")) { var turn = (int)((clock.Elapsed.TotalSeconds - at) / 1.2); if (turn != varied) { varied = turn; session.SetBitrate(turn % 2 == 0 ? 6000 : 14000); } }
         if (clock.Elapsed.TotalSeconds - at > seconds) break;
     }
     else if (clock.Elapsed.TotalSeconds > 60) { Say("no picture within 60 s"); break; }
+}
+
+if (recorder != null)
+{
+    var length = recorder.Length;
+    session.Record(null);
+    var files = await recorder.FinishAsync();
+    Say($"recorded {length.TotalSeconds:0.0} s: {string.Join("; ", files.Select(f => $"{Path.GetFileName(f)} {new FileInfo(f).Length} bytes"))} {recordFailed}");
+    recorder.Dispose();
 }
 
 window?.Dispose();
@@ -160,7 +203,19 @@ sealed class CountingInput : IInputSink
         Interlocked.Increment(ref _other);
         if (phase != TouchPhase.Move) Note(100 + pointer, "touch " + pointer, phase == TouchPhase.Down);
     }
-    public void Gamepad(int pad, in PadState state) => Interlocked.Increment(ref _other);
+    readonly PadState[] _pad = new PadState[4];
+    readonly double[] _padAt = new double[4];
+    public void Gamepad(int pad, in PadState state)
+    {
+        Interlocked.Increment(ref _other);
+        lock (_since)
+        {
+            if ((uint)pad >= 4 || state.Equals(_pad[pad])) return;
+            var now = _clock.Elapsed.TotalSeconds;
+            Console.WriteLine($"input pad {pad} buttons 0x{state.Buttons:x4} LT {state.Lt} RT {state.Rt} left {state.Lx},{state.Ly} right {state.Rx},{state.Ry} after {now - _padAt[pad]:0.00} s");
+            (_pad[pad], _padAt[pad]) = (state, now);
+        }
+    }
     public void ReleaseAll()
     {
         lock (_since) if (_since.Count > 0) Console.WriteLine($"input RELEASED BY THE HOST while held: {string.Join(", ", _since.Select(p => $"{p.Key} after {_clock.Elapsed.TotalSeconds - p.Value:0.00} s"))}");

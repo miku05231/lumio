@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Text;
 using Lumio.Core;
 using Lumio.Media;
+using Nefarius.ViGEm.Client.Targets;
+using Nefarius.ViGEm.Client.Targets.DualShock4;
 
 namespace Lumio.Bench;
 
@@ -205,25 +207,135 @@ internal static class InputCommand
         using var reader = new GamepadReader((int pad, in PadState s) => seen.Enqueue((pad, s)));
         Thread.Sleep(1100);
         var present = Enumerable.Range(0, 4).Count(reader.IsConnected);
-        var wanted = new PadState(0x1000, 100, 200, 12345, -12345, 1, -32768);
+        var wanted = new PadState(0x1000, 100, 200, 12345, -12345, 6789, -32768);
         var t = Clock.Now;
+        var resting = -1;
         using (var sink = new InputSink())
         {
             sink.Rumble += (p, low, high) => rumble.Enqueue((p, low, high));
+            // At rest first, as a controller is when it is plugged in: SDL takes the first position of a trigger for its resting one.
+            sink.Gamepad(0, default);
+            while (Clock.Ms(Clock.Now - t) < 2500 && !Enumerable.Range(0, 4).Any(reader.IsConnected)) Thread.Sleep(5);
+            Thread.Sleep(100);
             sink.Gamepad(0, wanted);
-            while (Clock.Ms(Clock.Now - t) < 900 && !seen.Any(s => s.State == wanted)) Thread.Sleep(5);
+            t = Clock.Now;
+            while (Clock.Ms(Clock.Now - t) < 2500 && !seen.Any(s => s.State == wanted)) Thread.Sleep(5);
             var pad = seen.FirstOrDefault(s => s.State == wanted).Pad;
             if (seen.Any(s => s.State == wanted))
             {
                 reader.Rumble(pad, 0x8000, 0x4000);
                 Thread.Sleep(60);
+                // Lying there, with sticks that tremble a little as real ones do: hardly anything may go to the other computer.
+                sink.Gamepad(0, new PadState(0, 0, 0, 300, -200, 0, 100));
+                Thread.Sleep(200);
+                seen.Clear();
+                for (var i = 0; i < 50; i++) { sink.Gamepad(0, new PadState(0, 0, 0, (short)(300 + i % 2 * 200), -200, 0, 100)); Thread.Sleep(20); }
+                resting = seen.Count;
+                if (resting > 2) failures.Add($"a controller at rest was sent {resting} times in a second");
+                seen.Enqueue((pad, wanted));
             }
         }
 
         var plugged = Clock.Ms(Clock.Now - t);
         var arrived = seen.Any(s => s.State == wanted);
-        if (!arrived) failures.Add("the state did not arrive through XInput");
+        if (!arrived) failures.Add($"the state did not arrive from an Xbox controller; wanted {wanted}, seen {string.Join(" / ", seen.Select(x => x.State).Distinct().Take(4))}");
         if (rumble.IsEmpty) failures.Add("no rumble came back");
-        return new Result(failures.Count == 0, failures, new { controllersBefore = present, arrived, pluggedMs = Math.Round(plugged), rumble = rumble.Select(r => $"{r.Item1}:{r.Item2:X4},{r.Item3:X4}") });
+        var sony = Sony(reader, seen, failures);
+        return new Result(failures.Count == 0, failures, new { controllersBefore = present, arrived, resting, pluggedMs = Math.Round(plugged), rumble = rumble.Select(r => $"{r.Item1}:{r.Item2:X4},{r.Item3:X4}"), sony });
+    }
+
+    /// <summary>The same with a controller that is no Xbox one: a virtual PlayStation 4 controller, which speaks the protocol of Sony.
+    /// Every button alone, both sticks and triggers, held buttons at the end, and a rumble that has to last.</summary>
+    private static object Sony(GamepadReader reader, ConcurrentQueue<(int Pad, PadState State)> seen, List<string> failures)
+    {
+        Thread.Sleep(700);
+        seen.Clear();
+        var motors = new ConcurrentQueue<(double Ms, byte Large, byte Small)>();
+        var results = new Dictionary<string, string>();
+        var t = Clock.Now;
+        var place = -1;
+        double foundMs = 0;
+        var strangers = 0;
+        using (var client = new Nefarius.ViGEm.Client.ViGEmClient())
+        {
+            var c = client.CreateDualShock4Controller();
+            c.AutoSubmitReport = false;
+            #pragma warning disable CS0618
+            c.FeedbackReceived += (_, e) => motors.Enqueue((Clock.Ms(Clock.Now - t), e.LargeMotor, e.SmallMotor));
+            #pragma warning restore CS0618
+            var came = new ConcurrentQueue<int>();
+            void Came(int pad, bool there) { if (there) came.Enqueue(pad); }
+            reader.ConnectionChanged += Came;
+            c.Connect();
+            t = Clock.Now;
+            while (Clock.Ms(Clock.Now - t) < 6000 && came.IsEmpty) { c.SubmitReport(); Thread.Sleep(20); }
+            foundMs = Clock.Ms(Clock.Now - t);
+            if (!came.TryDequeue(out place)) { failures.Add("the PlayStation controller was not found"); place = -1; }
+            else
+            {
+                Thread.Sleep(150);
+                void Expect(string what, Action set, Func<PadState, bool> good)
+                {
+                    c.ResetReport();
+                    c.SubmitReport();
+                    Thread.Sleep(30);
+                    seen.Clear();
+                    set();
+                    c.SubmitReport();
+                    var from = Clock.Now;
+                    while (Clock.Ms(Clock.Now - from) < 400 && !seen.Any(s => s.Pad == place && good(s.State))) Thread.Sleep(1);
+                    var ok = seen.Any(s => s.Pad == place && good(s.State));
+                    results[what] = ok ? "ok" : "wrong: " + (seen.LastOrDefault(s => s.Pad == place).State.ToString() ?? "");
+                    if (!ok) failures.Add($"PlayStation {what}: {results[what]}");
+                }
+
+                foreach (var (button, bit) in new (DualShock4Button, int)[]
+                {
+                    (DualShock4Button.Cross, 0x1000), (DualShock4Button.Circle, 0x2000), (DualShock4Button.Square, 0x4000), (DualShock4Button.Triangle, 0x8000),
+                    (DualShock4Button.ShoulderLeft, 0x100), (DualShock4Button.ShoulderRight, 0x200), (DualShock4Button.ThumbLeft, 0x40), (DualShock4Button.ThumbRight, 0x80),
+                    (DualShock4Button.Share, 0x20), (DualShock4Button.Options, 0x10)
+                }) Expect(button.Name, () => c.SetButtonState(button, true), s => s.Buttons == bit);
+                foreach (var (to, bits) in new (DualShock4DPadDirection, int)[]
+                {
+                    (DualShock4DPadDirection.North, 1), (DualShock4DPadDirection.South, 2), (DualShock4DPadDirection.West, 4), (DualShock4DPadDirection.East, 8), (DualShock4DPadDirection.Northeast, 9)
+                }) Expect("D-pad " + to.Name, () => c.SetDPadDirection(to), s => s.Buttons == bits);
+                static bool Near(int a, int b) => Math.Abs(a - b) < 600;
+                Expect("triggers", () => { c.SetSliderValue(DualShock4Slider.LeftTrigger, 100); c.SetSliderValue(DualShock4Slider.RightTrigger, 255); }, s => Math.Abs(s.Lt - 100) <= 1 && s.Rt == 255);
+                Expect("left stick up and right", () => { c.SetAxisValue(DualShock4Axis.LeftThumbX, 255); c.SetAxisValue(DualShock4Axis.LeftThumbY, 0); }, s => Near(s.Lx, 32767) && Near(s.Ly, 32767) && Near(s.Rx, 0) && Near(s.Ry, 0));
+                Expect("right stick down and left", () => { c.SetAxisValue(DualShock4Axis.RightThumbX, 0); c.SetAxisValue(DualShock4Axis.RightThumbY, 255); }, s => Near(s.Rx, -32767) && Near(s.Ry, -32767) && Near(s.Lx, 0) && Near(s.Ly, 0));
+
+                // Nobody of us has asked for a rumble yet: whatever comes now is another program that writes to the controller.
+                motors.Clear();
+                c.ResetReport();
+                var quiet = Clock.Now;
+                while (Clock.Ms(Clock.Now - quiet) < 1500) { c.SubmitReport(); Thread.Sleep(10); }
+                strangers = motors.Count;
+                motors.Clear();
+                t = Clock.Now;
+                reader.Rumble(place, 0x8000, 0x4000);
+                var until = Clock.Now;
+                while (Clock.Ms(Clock.Now - until) < 4200) { c.SubmitReport(); Thread.Sleep(10); }
+                if (!motors.Any(m => m.Large > 90 && m.Small > 40)) failures.Add("no rumble reached the PlayStation controller");
+                if (motors.Any(m => m.Large == 0)) failures.Add("the rumble ended by itself after " + motors.First(m => m.Large == 0).Ms.ToString("0") + " ms");
+                reader.Rumble(place, 0, 0);
+                Thread.Sleep(200);
+                if (motors.IsEmpty || motors.Last().Large != 0) failures.Add("the rumble does not end");
+
+                // Unplugged with a button held: it must be let go.
+                c.ResetReport();
+                c.SetButtonState(DualShock4Button.Cross, true);
+                c.SubmitReport();
+                Thread.Sleep(100);
+                seen.Clear();
+            }
+
+            c.Disconnect();
+            var gone = Clock.Now;
+            while (place >= 0 && Clock.Ms(Clock.Now - gone) < 3000 && reader.IsConnected(place)) Thread.Sleep(10);
+            if (place >= 0 && (reader.IsConnected(place) || !seen.Any(s => s.Pad == place && s.State == default))) failures.Add("a button held while the controller is unplugged stays down");
+            reader.ConnectionChanged -= Came;
+        }
+
+        return new { place, foundMs = Math.Round(foundMs), wrong = results.Where(r => r.Value != "ok").Select(r => r.Key), checkedControls = results.Count, reportsOfOtherPrograms = strangers, motors = motors.Take(8).Select(m => $"{m.Ms:0}:{m.Large},{m.Small}") };
     }
 }

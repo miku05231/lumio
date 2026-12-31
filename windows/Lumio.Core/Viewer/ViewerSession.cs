@@ -35,6 +35,18 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
     public RemoteDevice Device { get; private set; }
     public SessionPhase Phase { get; private set; } = SessionPhase.Connecting;
     public string? PairingCode { get; private set; }
+    public string? Waiting { get; private set; }
+
+    IMediaRecorder? _recorder;
+
+    public void Record(IMediaRecorder? recorder)
+    {
+        lock (_gate)
+        {
+            _recorder = recorder;
+            if (_media is { } media) media.Recorder = recorder;
+        }
+    }
     public string? EndReason { get; private set; }
     public IVideoPresenter Presenter { get; }
     public IAudioSink Audio { get; }
@@ -120,7 +132,7 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
             try { await Task.Delay(delays[attempt++], _stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { reason = "已断开"; break; }
         }
-        lock (_gate) { EndReason = reason; PairingCode = null; Phase = SessionPhase.Ended; }
+        lock (_gate) { EndReason = reason; PairingCode = null; Waiting = null; Phase = SessionPhase.Ended; }
         Raise();
         _ctx.Log.Guard("viewer", "finished event", () => Finished?.Invoke(this));
     }
@@ -255,6 +267,7 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
                 switch (m.Message)
                 {
                     case StartedMsg s:
+                        Waiting = null;
                         CloseMedia();
                         Begin(link, s, request);
                         if (statistics.IsCompleted) statistics = StatisticsAsync(link, e => { slow = e; link.Close(e.Message); }, over.Token);
@@ -270,7 +283,7 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
                         if (!samePicture) _media?.Reconfigure(f, c.FirstFrame);
                         Raise();
                         break;
-                    case WaitingMsg w: _ctx.Log.Guard("viewer", "notice event", () => Notice?.Invoke(TextRules.Clean(w.Message, 120, "请在对方设备上同意投屏"))); break;
+                    case WaitingMsg w: Waiting = TextRules.Clean(w.Message, 120, "请在对方设备上同意投屏"); Raise(); break;
                     case FailedMsg f: return new SessionEnd(TextRules.Clean(f.Message, 200, "对方无法开始投屏"), false);
                     case EndedMsg e: return new SessionEnd(TextRules.Clean(e.Reason, 200, "对方结束了连接"), false);
                     case DisplaysMsg d: _displays = Wire.CleanDisplays(d.Displays); Raise(); break;
@@ -324,7 +337,11 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
                 SetPhase(SessionPhase.Streaming);
             });
         _relative = false;
-        _media = media;
+        lock (_gate)
+        {
+            _media = media;
+            if (_recorder != null) media.Recorder = _recorder;
+        }
         if (_privacy) link.Post(new PrivacyMsg { On = true });
         // A new connection starts with everything off on the other side.
         lock (_wishGate)
@@ -343,6 +360,8 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
         if (media == null) return;
         media.Dispose();
         _lastAudio = media.LastAudio;
+        // The host cannot take back any more what its game had set; without this the controller would go on shaking.
+        for (int i = 0; i < 4; i++) { int pad = i; _ctx.Log.Guard("viewer", "rumble event", () => Rumble?.Invoke(pad, 0, 0)); }
         _decode?.StreamEnded();
     }
 
@@ -378,6 +397,7 @@ sealed class ViewerSession : IViewerSession, IViewerSessionExtras
                 if (_media is not { } media || Format is not { } format) continue;
                 if (media != watched) { watched = media; before = default; bytesBefore = 0; began = Clock.Now; }
                 long now = Clock.Now;
+                media.Alive(now);
                 var t = media.Totals;
                 long bytes = Interlocked.Read(ref media.ReceivedBytes);
                 var render = Presenter.Stats;

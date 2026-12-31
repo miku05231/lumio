@@ -52,7 +52,7 @@ public sealed partial class SettingsPage : UserControl, IPage
             Toggle("一直显示连接提示", "关掉后，有人连接时右下角的提示几秒后自动收起", () => _hub.Store.Value.KeepBadge, v => { _hub.Store.Value.KeepBadge = v; _hub.Store.Touch(); }));
 
         Group("看别的设备时",
-            Pick("分辨率", "原始画质最清楚，网络弱时可以降低", Quality.Resolutions, () => S.Resolution, v => S.Resolution = v),
+            Pick("分辨率", "原始画质最清楚。在连接里单独改过的设备不受影响", Quality.Resolutions, () => S.Resolution, v => S.Resolution = v),
             Pick("帧率", "高于 60 需要两边的屏幕都支持", Quality.Rates, () => S.Fps.ToString(), v => S.Fps = int.Parse(v)),
             Row("码率", "自动会随网络调整", BitrateBox()),
             Pick("编码", "自动会选两边都支持的最好的一种", Quality.Codecs, () => S.Codec, v => S.Codec = v),
@@ -256,12 +256,16 @@ public sealed partial class SettingsPage : UserControl, IPage
     private async Task InstallUpdate(UpdateInfo info)
     {
         if (Updater.Space(info) is { } full) { Done(full); return; }
+        // The update ends the program, and a recording must be complete by then.
+        if (_hub.Recording) { Done("正在录像或保存录像，请等它完成后再更新"); return; }
         Busy(true, $"正在下载 {info.Version}", "下载并更新");
         try
         {
             var progress = new Progress<double>(v => { if (_updateBusy) _updateState.Text = $"正在下载 {info.Version}，{v * 100:0}%"; });
             var (path, error) = await Task.Run(() => Updater.DownloadAsync(info, Updater.DownloadFolder, progress));
             if (path == null) { Done(error ?? "下载失败"); return; }
+            // One may have begun during the download. The package stays where it is.
+            if (_hub.Recording) { Busy(false, $"{info.Version} 已下载好。正在录像或保存录像，请等它完成后再更新", "下载并更新"); return; }
             Busy(true, $"正在更新到 {info.Version}，流光会自动重新打开", "下载并更新");
             await Task.Run(() => Updater.Install(path));
             if (Updater.Exit == null) Done($"正在更新到 {info.Version}");

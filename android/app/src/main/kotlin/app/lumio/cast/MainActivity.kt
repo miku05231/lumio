@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         runtime.inFront = true
+        runtime.tellAboutPairing()
         if (!runtime.inPip) runtime.viewer?.resumePlayback()
     }
 
@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStop() {
         runtime.inFront = false
+        if (!isChangingConfigurations) runtime.tellAboutPairing()
         if (!runtime.inPip) runtime.viewer?.pausePlayback()
         super.onStop()
     }
@@ -110,6 +112,7 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         runtime.inPip = isInPictureInPictureMode
+        runtime.tellAboutPairing()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

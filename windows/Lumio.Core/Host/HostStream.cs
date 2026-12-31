@@ -42,6 +42,7 @@ sealed class HostStream : IDisposable
     IPrivacyScreen? _privacy;
     HostInput? _input;
     RateController _rate = null!;
+    int _appliedEncoder;
     bool _cursorInPicture, _mediaRunning;
     int _fps, _restarts;
     Action<VideoFormat>? _formatHandler;
@@ -143,7 +144,7 @@ sealed class HostStream : IDisposable
         _source = CreateSource(_display);
         ApplyFormat(_source.Format, true);
         _input = new HostInput(_ctx.Options.InputSink, _display, _ctx.Settings.AllowControl,
-            (pad, low, high) => { foreach (var v in Members()) v.Link.Post(new RumbleMsg { Pad = pad, Low = low, High = high }); }, _ctx.Log);
+            (pad, low, high) => { foreach (var v in Members()) v.Link.Post(new RumbleMsg { Pad = pad, Low = low, High = high }); }, () => _source?.Stir(), _ctx.Log);
         _ctx.Options.Displays.Changed += OnDisplaysChangedEvent;
         _worker = Task.Run(WorkLoop);
     }
@@ -257,10 +258,17 @@ sealed class HostStream : IDisposable
 
     int StartBitrate(VideoCodec codec, int w, int h)
     {
-        if (_rate != null) lock (_rateGate) return _rate.BitrateKbps;
-        return _request.BitrateKbps > 0
+        if (_rate != null) lock (_rateGate)
+        {
+            int encoder = _rate.EncoderKbps(AudioActive);
+            _appliedEncoder = encoder;
+            return encoder;
+        }
+        int budget = _request.BitrateKbps > 0
             ? Math.Clamp(_request.BitrateKbps, RateController.MinManualKbps, RateController.MaxManualKbps)
             : RateController.AutomaticMaximum(codec, w, h, _fps);
+        bool audio = AudioActive || (_request.Audio && _ctx.Settings.ShareAudio);
+        return RateController.EncoderFor(budget, RateController.InitialFecPercent, audio);
     }
 
     /// <summary>Whoever cannot steer has no pointer of its own, so it is painted into the picture.</summary>
@@ -463,10 +471,16 @@ sealed class HostStream : IDisposable
     internal void ControllerStats(StatsMsg s)
     {
         bool changed;
+        int encoder;
         lock (_rateGate)
+        {
             changed = _rate.Report(Limit(s.FramesOk), Limit(s.FramesLost), Limit(s.ShardsLost), Limit(s.ShardsTotal),
-                double.IsFinite(s.QueueMs) ? s.QueueMs : 0, double.IsFinite(s.RttMs) ? s.RttMs : 0);
-        if (changed) ApplyRate();
+                double.IsFinite(s.QueueMs) ? s.QueueMs : 0, double.IsFinite(s.RttMs) ? s.RttMs : 0,
+                Math.Clamp(_request.MaxDatagram, Datagram.MinSize, Datagram.MaxSize));
+            // Audio joining or leaving moves the share the encoder may use even when the wire budget does not.
+            encoder = _rate.EncoderKbps(_audio != null);
+        }
+        if (changed || encoder != _appliedEncoder) ApplyRate();
 
         static long Limit(long v) => Math.Clamp(v, 0, 10_000_000);
     }
@@ -480,11 +494,13 @@ sealed class HostStream : IDisposable
 
     void ApplyRate()
     {
-        int kbps, fec, fps;
+        int kbps, fec, fps, encoder;
         lock (_rateGate)
         {
             kbps = _rate.BitrateKbps;
             fec = _rate.FecPercent;
+            encoder = _rate.EncoderKbps(_audio != null);
+            _appliedEncoder = encoder;
             _format = _format with { BitrateKbps = kbps };
             fps = _format.Fps;
         }
@@ -494,7 +510,7 @@ sealed class HostStream : IDisposable
             m.SetVideoRate(fps, kbps);
         }
         if (!IsAlive) return;
-        try { _source?.SetBitrate(kbps); }
+        try { _source?.SetBitrate(encoder); }
         catch (ObjectDisposedException) { /* replaced in this moment; the next source gets the rate at creation */ }
         catch (Exception e) { _ctx.Log.Warn("host", "bitrate not accepted", e); }
     }

@@ -42,6 +42,10 @@ public sealed partial class SessionView : UserControl
     private readonly Border _hint = new() { Style = Look.Style("Pill"), Padding = new Thickness(16, 9, 16, 9), VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(16, 16, 16, 56), Visibility = Visibility.Collapsed };
     private readonly StatsLine _stats = new();
     private readonly SessionDock _dock;
+    private readonly RecordingPill _recording;
+    private readonly AdviceCard _advice;
+    private SessionAdvisor _advisor = new();
+    private bool _streamed;
     private readonly DispatcherTimer _hintTimer = new();
     private readonly TextBlock _dropText = Ui.Text("松开发送文件", "Text20");
     private readonly Border _drop;
@@ -81,6 +85,9 @@ public sealed partial class SessionView : UserControl
         RequestedTheme = ElementTheme.Dark;
         IsTabStop = false;
         _dock = new SessionDock(this);
+        _recording = new RecordingPill(() => Controller.Recorder is { } r ? (r.Length, r.Bytes) : null, () => { if (Controller.Recorder != null) ToggleRecording(); });
+
+        _advice = new AdviceCard(Follow, () => { _advisor.Dismiss(Seconds); _advice!.Show(null); });
 
         for (int i = 0; i < 3; i++) _strip.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         var name = Ui.Row(8, new LumioMark { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center }, _stripName, _stripDot, _stripNote);
@@ -101,7 +108,7 @@ public sealed partial class SessionView : UserControl
         _dropText.HorizontalAlignment = HorizontalAlignment.Center;
         _dropText.VerticalAlignment = VerticalAlignment.Center;
         _drop = new Border { Style = Look.Style("DropSheet"), Child = _dropText, Margin = new Thickness(24), Opacity = 0.95, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
-        foreach (var e in new UIElement[] { _picture, _veil, _card, _stats, _hint, _dock, _drop }) _stage.Children.Add(e);
+        foreach (var e in new UIElement[] { _picture, _veil, _card, _stats, _recording, _advice, _hint, _dock, _drop }) _stage.Children.Add(e);
 
         _body.RowDefinitions.Add(_stripRow);
         _body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -109,7 +116,7 @@ public sealed partial class SessionView : UserControl
         _body.Children.Add(_stage.At(0, 1));
         Content = _body;
 
-        _stage.SizeChanged += (_, e) => { _stats.Fit(e.NewSize.Width); FitLater(); };
+        _stage.SizeChanged += (_, e) => { _stats.Fit(e.NewSize.Width); _advice.Fit(e.NewSize.Width); FitLater(); };
         _surface.PointerAt += _dock.PointerAt;
         _surface.Pressing = _dock.PressOutside;
         // The picture asks by itself; this is for the title strip and what lies over the picture.
@@ -297,6 +304,9 @@ public sealed partial class SessionView : UserControl
         _bound.FirstFrame += OnFirstFrame;
         _bound.VideoSizeChanged += OnVideoSize;
         _surface.Show(_bound);
+        Controller.Recognise = p => Named(p).Mode;
+        if (_bound != null) _bound.DisplayHz = _chrome.Hz;
+        Unsettled();
         ApplyScale();
         _pads = new GamepadPump(Controller.Session!, () => _capturing && !LookOnly);
         if (Controller.Phase == SessionPhase.Streaming) ShowLive();
@@ -376,7 +386,7 @@ public sealed partial class SessionView : UserControl
     /// <summary>Set when the window got its size from somewhere else, such as a remembered place.</summary>
     public bool KeepSize { get; set; }
     internal bool WillFit => !_fitted;
-    internal string? Message => _hint.Visibility == Visibility.Visible ? (_hint.Child as TextBlock)?.Text : null;
+    internal string? Message => _hint.Visibility == Visibility.Visible ? (_hint.Child as TextBlock ?? (_hint.Child as Panel)?.Children.OfType<TextBlock>().FirstOrDefault())?.Text : null;
 
     public void ApplyScale()
     {
@@ -395,7 +405,57 @@ public sealed partial class SessionView : UserControl
         if (on) Moves.Enter(_stats, new Vector3(0, 8, 0)); else Moves.Exit(_stats, new Vector3(0, 8, 0));
     }
 
-    private void OnStats() { if (Controller.Stats is { } s) _stats.Show(s); }
+    private static double Seconds => Environment.TickCount64 / 1000.0;
+
+    private void OnStats()
+    {
+        if (Controller.Stats is not { } s) return;
+        _stats.Show(s);
+        if (_bound != null) _bound.DisplayHz = _chrome.Hz; // the window may be on another monitor by now
+        if (Controller.Phase != SessionPhase.Streaming) { Unsettled(); return; }
+        var p = Controller.Picture;
+        _advice.Show(_advisor.Update(Seconds, s, p.Fps, _chrome.Hz, p.BitrateKbps > 0));
+    }
+
+    /// <summary>The stream is starting or has other values now: what was measured before says nothing any more.</summary>
+    private void Unsettled() { _advisor.Changed(Seconds); _advice.Show(null); }
+
+    /// <summary>New picture values from the dock or from an advice.</summary>
+    internal void SetPicture(DevicePicture next)
+    {
+        bool again = Controller.SetPicture(next);
+        Unsettled();
+        if (again) Restart();
+    }
+
+    internal DevicePicture Named(DevicePicture p)
+    {
+        var m = MonitorSize();
+        return p with { Mode = PictureModes.Identify(p, m.Width, m.Height, _chrome.Hz) };
+    }
+
+    private void Follow(AdviceAction action)
+    {
+        var p = Controller.Picture;
+        var f = Controller.Session?.Format;
+        var next = action switch
+        {
+            AdviceAction.AutomaticBitrate => p with { BitrateKbps = 0 },
+            AdviceAction.SwitchCodec => p with { Codec = "h264" },
+            AdviceAction.LowerFps => p with { Fps = Lower(f?.Fps ?? p.Fps) },
+            _ => p with { Resolution = (f?.Height ?? 1440) switch { > 1440 => "2560x1440", > 1080 => "1920x1080", _ => "1280x720" } },
+        };
+        if (next == p) { _advisor.Dismiss(Seconds); _advice.Show(null); return; }
+        SetPicture(Named(next));
+        Say("已调整，只对这台设备有效");
+
+        // The next step that the monitor can show as well.
+        int Lower(int now)
+        {
+            int limit = _chrome.Hz > 0 && _chrome.Hz < now * 0.97 ? _chrome.Hz + 1 : now - 1;
+            return Views.Quality.Rates.Select(r => int.Parse(r.Item1)).Where(r => r <= limit).DefaultIfEmpty(30).Max();
+        }
+    }
     private async void OnCursor(CursorShape c)
     {
         if (_pointer == PointerMode.Relative) return;
@@ -411,6 +471,8 @@ public sealed partial class SessionView : UserControl
         var c = Controller;
         var phase = c.Phase;
         bool streaming = phase == SessionPhase.Streaming && _firstFrame;
+        // An advice about the picture has no place over "connecting again" or the end of the session.
+        if ((phase == SessionPhase.Streaming) != _streamed) { _streamed = !_streamed; Unsettled(); }
         _surface.Muted = LookOnly;
         _surface.Target = streaming ? c.Session : null;
         _stripName.Text = c.Name;
@@ -426,12 +488,14 @@ public sealed partial class SessionView : UserControl
         string key = phase switch
         {
             SessionPhase.Pairing => "pair" + c.Session?.PairingCode,
-            SessionPhase.Reconnecting => "again",
+            SessionPhase.Reconnecting => "again" + c.Session?.Waiting,
             SessionPhase.Ended => "ended" + c.EndReason,
             SessionPhase.Streaming when _firstFrame => "",
-            _ => "connecting",
+            _ => "connecting" + c.Session?.Waiting,
         };
         _dock.Refresh();
+        _recording.Refresh();
+        _hotkeys?.Check();
         if ((phase is SessionPhase.Reconnecting or SessionPhase.Ended || LookOnly) && _pointer == PointerMode.Relative) SetPointer(PointerMode.Absolute);
         UpdateCapture();
         if (key == _cardKey) return;
@@ -444,8 +508,8 @@ public sealed partial class SessionView : UserControl
         {
             SessionPhase.Pairing => PairCard(c.Session?.PairingCode ?? ""),
             SessionPhase.Ended => EndCard(c.EndReason),
-            SessionPhase.Reconnecting => WaitCard("正在重新连接", $"{c.Name}没有回应，画面停在最后一刻。"),
-            _ => WaitCard($"正在连接{c.Name}", c.Mode == StreamMode.Extend ? "对方会多出一块屏幕，显示在这里。" : null),
+            SessionPhase.Reconnecting => WaitCard("正在重新连接", c.Session?.Waiting ?? $"{c.Name}没有回应，画面停在最后一刻。"),
+            _ => WaitCard($"正在连接{c.Name}", c.Session?.Waiting ?? (c.Mode == StreamMode.Extend ? "对方会多出一块屏幕，显示在这里。" : null)),
         };
         _card.Children.Add(content);
         Moves.Enter(content, new Vector3(0, 10, 0));
@@ -500,6 +564,8 @@ public sealed partial class SessionView : UserControl
 
     internal void Redraw() => Refresh();
     public void RequestClose() => CloseRequested?.Invoke();
+    /// <summary>Movements of a locked mouse that came through, for the tests.</summary>
+    internal int RawMoves;
     internal bool StripShown => _strip.Visibility == Visibility.Visible;
     public void RequestPopOut() => PopOutRequested?.Invoke();
 
@@ -832,7 +898,7 @@ public sealed partial class SessionView : UserControl
         }
     }
 
-    private void OnRaw(int dx, int dy) { if (_capturing && _pointer == PointerMode.Relative) Controller.Session?.PointerRelative(dx, dy); }
+    private void OnRaw(int dx, int dy) { RawMoves++; if (_capturing && _pointer == PointerMode.Relative) Controller.Session?.PointerRelative(dx, dy); }
 
     // ---------------------------------------------------------------- window
 
@@ -853,6 +919,7 @@ public sealed partial class SessionView : UserControl
     {
         _stripRow.Height = new GridLength(on ? 0 : Strip);
         _strip.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        _hotkeys?.Check();
         _dock.Refresh();
         UpdateCapture();
         _surface.Focus(FocusState.Programmatic);
@@ -879,6 +946,27 @@ public sealed partial class SessionView : UserControl
         await File.WriteAllBytesAsync(file, png);
         Say("截图已保存", "打开文件夹", () => _hub.Reveal(file));
     });
+
+    /// <summary>Keeps the picture and the sound of this session as a video. Nothing is encoded again, so the session does not get slower.</summary>
+    public void ToggleRecording()
+    {
+        if (Controller.Recorder != null) { Controller.StopRecordingAsync().Watch("stop recording"); return; }
+        try
+        {
+            string folder = Environment.GetEnvironmentVariable("LUMIO_SNAPSHOT_DIR") is { Length: > 0 } probe
+                ? probe
+                : _hub.Parts.Demo ? Path.Combine(Path.GetTempPath(), "LumioDemo", "videos") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Lumio");
+            Directory.CreateDirectory(folder);
+            string safe = string.Concat(Controller.Name.Split(Path.GetInvalidFileNameChars()));
+            if (_hub.Parts.Recorder?.Invoke(Path.Combine(folder, $"{safe} {DateTime.Now:yyyy-MM-dd HH.mm.ss}.mp4")) is not { } recorder) { Say("这个版本不能录像"); return; }
+            Controller.StartRecording(recorder);
+            Say(Controller.Muted ? "开始录像。现在是静音，录像里不会有声音" : "开始录像");
+        }
+        catch (Exception e) { Log.Error("recording", e); Say("不能开始录像：" + e.Message); }
+    }
+
+    internal RecordingPill Recording => _recording;
+    internal AdviceCard Advice => _advice;
 
     private bool TakesFiles => Controller.Session is { Phase: SessionPhase.Streaming, Caps.Files: true } && Controller.Device != null;
 
@@ -956,8 +1044,18 @@ public sealed partial class SessionView : UserControl
         _stats.Visibility = _hub.Settings.ShowStats ? Visibility.Visible : Visibility.Collapsed;
         _stats.HasSample = false;
         _bossed = false;
+        _advisor = new();
+        _streamed = false;
+        _advice.Show(null);
+        _recording.Reset();
         _body.Opacity = 1;
         _dock.Reactivate();
+        // Everything that Release has let go, or full screen, the window coming to the front and the mouse of a game go unnoticed.
+        _chrome.ActiveChanged += OnActive;
+        _chrome.RawMouse += OnRaw;
+        _chrome.FullScreenChanged += OnFullScreen;
+        _stripRow.Height = new GridLength(_chrome.FullScreen ? 0 : Strip);
+        _strip.Visibility = _chrome.FullScreen ? Visibility.Collapsed : Visibility.Visible;
         Controller.Changed += Refresh;
         Controller.StatsUpdated += OnStats;
         Controller.SessionReplaced += Bind;

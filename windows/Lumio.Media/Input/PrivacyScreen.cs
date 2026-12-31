@@ -12,6 +12,10 @@ public sealed class PrivacyScreen : IPrivacyScreen
     private WindowThread? _thread;
     private Timer? _onTop;
     private bool _on;
+    private PrivacyKey? _key;
+
+    /// <summary>Runs when somebody here presses Ctrl+Alt+P. Without it the covers simply go away.</summary>
+    public Action? Leave { get; set; }
 
     public bool On
     {
@@ -38,7 +42,11 @@ public sealed class PrivacyScreen : IPrivacyScreen
         AppDomain.CurrentDomain.ProcessExit += OnExit;
         try
         {
-            _thread.Invoke(Cover);
+            _thread.Invoke(() =>
+            {
+                _key = new PrivacyKey(() => { if (Leave is { } leave) leave(); else On = false; });
+                Cover();
+            });
             // Other topmost windows such as the task bar may move above. Uncovered displays are covered again here too.
             _onTop = new Timer(_ => KeepUp(), null, 1000, 1000);
         }
@@ -76,6 +84,7 @@ public sealed class PrivacyScreen : IPrivacyScreen
             if (!_on || _thread == null) return;
             _thread.Invoke(() =>
             {
+                _key?.ToFront();
                 var wanted = DisplayCatalog.Read().Where(e => !e.Info.Virtual).ToList();
                 var fits = wanted.Count == _covers.Count;
                 for (var i = 0; fits && i < wanted.Count; i++)
@@ -103,6 +112,8 @@ public sealed class PrivacyScreen : IPrivacyScreen
             {
                 foreach (var w in _covers) DestroyWindow(w);
                 _covers.Clear();
+                _key?.Dispose();
+                _key = null;
             });
         }
         finally { thread.Dispose(); } // ending the thread destroys whatever is left

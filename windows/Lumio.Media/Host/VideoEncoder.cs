@@ -121,6 +121,7 @@ internal sealed unsafe class VideoEncoder : IDisposable
         else OpenGpuInput();
         SetOptions();
         Ffmpeg.Check(ffmpeg.avcodec_open2(_codec, codec, null), Spec.Name);
+        if (Spec.Name.EndsWith("_nvenc")) NvencRetune.Apply(_codec);
     }
 
     private void OpenGpuInput()

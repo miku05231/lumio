@@ -33,6 +33,8 @@ public sealed class SessionController
     public bool LockOnEnd { get; private set; }
     /// <summary>PNG of the last picture; it stays visible while no live picture arrives.</summary>
     public byte[]? LastPicture { get; private set; }
+    /// <summary>Set while this session is being recorded. It goes on over reconnects and changes of the picture.</summary>
+    public IMediaRecorder? Recorder { get; private set; }
     public DateTimeOffset Since { get; private set; } = DateTimeOffset.Now;
     /// <summary>Shown when Connect itself failed and there is no session to ask.</summary>
     public string? OwnError { get; private set; }
@@ -54,9 +56,58 @@ public sealed class SessionController
     public bool IsPhone => Device?.Kind is DeviceKind.Phone or DeviceKind.Tablet;
     public LumioSettings Settings => _hub.Settings;
 
+    /// <summary>Resolution, frame rate, bitrate and codec for this device: its own, or the general ones.</summary>
+    public DevicePicture Picture => _asked ?? Stored;
+
+    /// <summary>What the next connection begins with. The general settings can change while a session runs.</summary>
+    private DevicePicture Stored => PictureModes.Get(_hub.Store.Value.Pictures, Known, _hub.Settings);
+    /// <summary>What the running session was asked for.</summary>
+    private DevicePicture? _asked;
+    /// <summary>A device reached by its address has no id until it has answered.</summary>
+    private string? Known => string.IsNullOrEmpty(Device?.Id) ? null : Device.Id;
+    private bool _nameless;
+    private FrameworkSize _screen;
+    private Task _quitting = Task.CompletedTask;
+
+    /// <summary>Remembers new values for this device. The running stream takes them over at once where it can; returns true when it has to be
+    /// started again for them.</summary>
+    public bool SetPicture(DevicePicture next)
+    {
+        var before = Picture;
+        if (Known is { } id) PictureModes.Set(_hub.Store.Value.Pictures, id, next);
+        else (_hub.Settings.Resolution, _hub.Settings.Fps, _hub.Settings.BitrateKbps, _hub.Settings.Codec) = (next.Resolution, next.Fps, next.BitrateKbps, next.Codec);
+        _hub.Store.Touch();
+        if (Known == null) _hub.SaveSettings();
+        return Apply(before, next);
+    }
+
+    private bool Apply(DevicePicture before, DevicePicture next)
+    {
+        if (_asked != null) _asked = next;
+        ShowFor(next);
+        if (next.Resolution != before.Resolution || next.Codec != before.Codec) return true;
+        if (next.Fps != before.Fps) Session?.SetFps(next.Fps);
+        if (next.BitrateKbps != before.BitrateKbps) Session?.SetBitrate(next.BitrateKbps);
+        return false;
+    }
+
+    /// <summary>In a game the least delay counts, else even motion.</summary>
+    private void ShowFor(DevicePicture picture)
+    {
+        if (Session?.Presenter is { } p) p.LowestDelay = picture.Mode == PictureMode.Game || Recognise?.Invoke(picture) == PictureMode.Game;
+    }
+
+    /// <summary>Set by the view, which knows the monitor: values from the general settings can be those of a mode as well.</summary>
+    public Func<DevicePicture, PictureMode>? Recognise
+    {
+        get => _recognise;
+        set { _recognise = value; ShowFor(Picture); }
+    }
+    private Func<DevicePicture, PictureMode>? _recognise;
+
     public StreamRequest BuildRequest(FrameworkSize screen)
     {
-        var s = _hub.Settings;
+        var s = Stored;
         (int w, int h) = s.Resolution.Split('x') is [var a, var b] && int.TryParse(a, out int pw) && int.TryParse(b, out int ph) ? (pw, ph) : (0, 0);
         if (s.Resolution == "local") (w, h) = (screen.Width, screen.Height);
         // An extended screen has no native size of its own; it takes the size of the monitor it is shown on.
@@ -77,6 +128,9 @@ public sealed class SessionController
         OwnError = null;
         Stats = null;
         Since = DateTimeOffset.Now;
+        _screen = screen;
+        _asked = Stored;
+        _nameless = Known == null;
         IViewerSession session;
         try
         {
@@ -105,13 +159,15 @@ public sealed class SessionController
 #if REAL_CORE
         Extras ??= session is Lumio.Core.IViewerSessionExtras realSession ? new RealExtras(realSession) : null;
 #endif
-        Device = session.Device;
+        Adopt(session.Device);
         if (ViewOnly) Extras?.SetViewOnly(true);
         if (MuteHost) Extras?.SetMuteHost(true);
         if (LockOnEnd) Extras?.SetLockOnEnd(true);
         _privacyAgain = Privacy;
+        ShowFor(_asked);
         session.Audio.Volume = Volume;
         session.Audio.Muted = Muted;
+        if (Recorder != null) session.Record(Recorder);
         void Mine(Action a) => _hub.Ui(() => { if (mine == _generation && !_closed) a(); });
         session.Changed += () => Mine(OnChanged);
         session.StatsUpdated += s => Mine(() => { Stats = s; StatsUpdated?.Invoke(); });
@@ -123,6 +179,12 @@ public sealed class SessionController
 
     private bool _privacyAgain;
 
+    /// <summary>A device reached by its address is nameless until it answers, at every new start. What is known already stays.</summary>
+    private void Adopt(RemoteDevice? d)
+    {
+        if (d != null && (!string.IsNullOrEmpty(d.Id) || Known == null)) Device = d;
+    }
+
     private void OnChanged()
     {
         // The other side says only with the stream whether it can cover its screen.
@@ -131,7 +193,13 @@ public sealed class SessionController
             _privacyAgain = false;
             if (ready.Caps.Privacy) ready.SetPrivacy(true); else Privacy = false;
         }
-        Device = Session?.Device ?? Device;
+        Adopt(Session?.Device);
+        if (_nameless && Known != null && _asked is { } asked)
+        {
+            // Only now it is clear which device this is, and it may have values of its own.
+            _nameless = false;
+            if (Apply(asked, Stored)) RestartAsync(_screen).Watch("values of this device");
+        }
         if (DisplayId == null && Session is { } s && s.Displays.Count > 0) DisplayId = (s.Displays.FirstOrDefault(d => d.Primary) ?? s.Displays[0]).Id;
         if (Phase is SessionPhase.Reconnecting or SessionPhase.Ended) KeepPictureAsync().Watch("last picture");
         Changed?.Invoke();
@@ -149,15 +217,18 @@ public sealed class SessionController
     /// <summary>Connects again with the current settings; used for resolution, codec, mode and retry.</summary>
     public async Task RestartAsync(FrameworkSize screen)
     {
+        // Two changes in quick succession lead here twice. Only the last one starts a session, and not before every old one is gone:
+        // the other side takes a second session of this device for somebody else.
+        int mine = ++_generation;
         await KeepPictureAsync();
-        if (_closed) return;
+        if (_closed || mine != _generation) return;
         var old = Session;
         Session = null;
-        _generation++;
         SessionReplaced?.Invoke();
         Changed?.Invoke();
-        if (old != null) await Quit(old);
-        if (!_closed) Start(screen);
+        if (old != null) _quitting = Task.WhenAll(_quitting, Quit(old));
+        await _quitting;
+        if (!_closed && mine == _generation) Start(screen);
     }
 
     public Task SetModeAsync(StreamMode mode, FrameworkSize screen)
@@ -174,6 +245,39 @@ public sealed class SessionController
     public void SetViewOnly(bool on) { ViewOnly = on; Extras?.SetViewOnly(on); Changed?.Invoke(); }
     public void SetMuteHost(bool on) { MuteHost = on; Extras?.SetMuteHost(on); Changed?.Invoke(); }
     public void SetLockOnEnd(bool on) { LockOnEnd = on; Extras?.SetLockOnEnd(on); Changed?.Invoke(); }
+
+    public void StartRecording(IMediaRecorder recorder)
+    {
+        if (Recorder != null) throw new InvalidOperationException("already recording");
+        Recorder = recorder;
+        // A full disk or the like: what there is gets saved, and the reason is told.
+        recorder.Failed += why => _hub.Ui(() => { if (Recorder == recorder) StopRecordingAsync(why).Watch("recording failed"); });
+        Session?.Record(recorder);
+        Changed?.Invoke();
+    }
+
+    /// <summary>Ends the recording, says where it is and returns its files.</summary>
+    public Task<IReadOnlyList<string>> StopRecordingAsync(string? why = null)
+    {
+        var saving = FinishRecordingAsync(why);
+        _hub.Saving(saving);
+        return saving;
+    }
+
+    private async Task<IReadOnlyList<string>> FinishRecordingAsync(string? why)
+    {
+        if (Recorder is not { } r) return [];
+        Recorder = null;
+        Session?.Record(null);
+        Changed?.Invoke();
+        IReadOnlyList<string> files = [];
+        try { files = await Task.Run(r.FinishAsync); }
+        catch (Exception e) { Log.Error("recording", e); why ??= "录像没有完整保存"; }
+        finally { r.Dispose(); }
+        if (files.Count == 0) _hub.Say(why ?? "还没有画面，没有录到内容", NoticeKind.Warning, keep: true);
+        else _hub.Say(why ?? (files.Count == 1 ? "录像已保存" : $"录像已保存，共 {files.Count} 个文件"), why == null ? NoticeKind.Info : NoticeKind.Warning, "打开文件夹", () => _hub.Reveal(files[^1]), keep: true);
+        return files;
+    }
 
     public void SetMuted(bool on)
     {
@@ -205,6 +309,8 @@ public sealed class SessionController
         _generation++;
         _hub.Sessions.Remove(this);
         var s = Session;
+        // The file is completed while the session goes away; nothing waits for it.
+        if (Recorder != null) StopRecordingAsync().Watch("recording at the end");
         if (Phase == SessionPhase.Streaming) await KeepPictureAsync();
         if (LastPicture is { } png && Device is { } d)
         {

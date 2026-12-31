@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.view.Display
@@ -84,6 +85,17 @@ class ScreenCastSource(
     private var sourceW = 0
     private var sourceH = 0
     private var running = false
+    /** Nobody watches, but the virtual display is kept: Android 14 and later allow only one for each consent. */
+    private var resting = false
+    private var restUntil = 0L
+    private val restOver = Runnable {
+        synchronized(lock) {
+            if (!resting) return@Runnable
+            stopInternalLocked()
+        }
+        Log.i(TAG, "nobody came back, the capture ends")
+        onStopped?.invoke()
+    }
     private var audio: AudioCapture? = null
     private val notes = context.getSharedPreferences("lumio-capture", Context.MODE_PRIVATE)
     /** On disk as well: when the app is ended while the speaker is off, the next start switches it on again. */
@@ -226,14 +238,25 @@ class ScreenCastSource(
                 projectionCallback = cb
                 mp.registerCallback(cb, main)
                 try {
-                    val vd = mp.createVirtualDisplay("Lumio", f.width, f.height, dpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, main)
-                    virtualDisplay = vd ?: throw IllegalStateException("屏幕镜像未能创建")
+                    val kept = virtualDisplay
+                    if (kept != null) {
+                        kept.resize(f.width, f.height, dpi)
+                        kept.surface = surface
+                    } else {
+                        val vd = mp.createVirtualDisplay("Lumio", f.width, f.height, dpi,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, main)
+                        virtualDisplay = vd ?: throw IllegalStateException("屏幕镜像未能创建")
+                    }
+                    resting = false
+                    main.removeCallbacks(restOver)
                 } catch (e: Exception) {
+                    Log.w(TAG, "no virtual display: ${e.message}", e)
                     unregisterProjectionCallbackLocked()
                     releaseEncoderLocked()
                     this.request = null; this.output = null; this.format = null; sourceW = 0; sourceH = 0
-                    throw HostRefused("capture", "无法开始屏幕采集：${e.message ?: "系统拒绝"}")
+                    // This consent is used up. The next viewer must lead to a new question, not to the same failure.
+                    main.post { onStopped?.invoke() }
+                    throw HostRefused("capture", "对方的系统没有允许采集屏幕，请重新连接，并在对方设备上同意投屏")
                 }
                 running = true
                 if (Build.VERSION.SDK_INT < 34) {
@@ -461,16 +484,24 @@ class ScreenCastSource(
         if (l != null) try { context.getSystemService(DisplayManager::class.java).unregisterDisplayListener(l) } catch (_: Exception) {}
     }
 
-    private fun releaseEncoderLocked() {
+    private fun releaseEncoderLocked(keepDisplay: Boolean = false) {
         generation.incrementAndGet()
-        val vd = virtualDisplay; virtualDisplay = null
+        val vd = virtualDisplay
+        if (keepDisplay) {
+            // Without a surface nothing is drawn any more.
+            try { vd?.surface = null } catch (e: Exception) { Log.w(TAG, "display rests: ${e.message}") }
+        } else {
+            virtualDisplay = null
+            resting = false
+            main.removeCallbacks(restOver)
+        }
         val s = inputSurface; inputSurface = null
         val e = encoder; encoder = null
         val a = audio; audio = null
         sendsAudio = false
         codecConfig = ByteArray(0)
         if (a != null) try { a.stop() } catch (e: Exception) { Log.w(TAG, "audio stop: ${e.message}") }
-        if (vd != null) try { vd.release() } catch (_: Exception) {}
+        if (vd != null && !keepDisplay) try { vd.release() } catch (_: Exception) {}
         if (e != null) {
             try { e.stop() } catch (_: Exception) {}
             try { e.release() } catch (_: Exception) {}
@@ -481,7 +512,7 @@ class ScreenCastSource(
         if (t != null) t.quitSafely()
     }
 
-    private fun stopInternalLocked() {
+    private fun stopInternalLocked(keepDisplay: Boolean = false) {
         if (speakerMutedByUs) {
             try {
                 context.getSystemService(AudioManager::class.java)
@@ -492,7 +523,7 @@ class ScreenCastSource(
         if (!running && encoder == null && audio == null && virtualDisplay == null) return
         running = false
         unregisterProjectionCallbackLocked()
-        releaseEncoderLocked()
+        releaseEncoderLocked(keepDisplay)
         request = null
         output = null
         format = null
@@ -502,6 +533,23 @@ class ScreenCastSource(
     override fun stop() {
         synchronized(lock) { stopInternalLocked() }
         main.post { onStopped?.invoke() }
+    }
+
+    override fun restExpired(): Boolean = synchronized(lock) { resting && SystemClock.elapsedRealtime() > restUntil }
+
+    override fun rest(ms: Long) {
+        synchronized(lock) {
+            if (running && projection != null && virtualDisplay != null) {
+                stopInternalLocked(keepDisplay = true)
+                resting = true
+                restUntil = SystemClock.elapsedRealtime() + ms
+                main.removeCallbacks(restOver)
+                main.postDelayed(restOver, ms)
+                Log.i(TAG, "capture rests for $ms ms")
+                return
+            }
+        }
+        stop()
     }
 
     override fun setSpeakerMuted(on: Boolean) {

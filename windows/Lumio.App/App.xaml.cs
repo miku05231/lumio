@@ -195,6 +195,14 @@ public partial class App : Application
             await _hub!.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
         }
         catch (Exception e) { Log.Error("shutdown", e); }
+        if (_hub!.Recording)
+        {
+            // A long recording takes a while to complete. The program is out of sight and can already be started again.
+            Program.Instance?.Dispose();
+            Log.Info("waiting for a recording to be completed");
+            try { await _hub.Saved.WaitAsync(TimeSpan.FromMinutes(15)); }
+            catch (Exception e) { Log.Error("recording at the end", e); }
+        }
         Log.Info("exit");
         Exit();
     }

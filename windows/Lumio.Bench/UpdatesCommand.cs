@@ -30,7 +30,108 @@ internal static class UpdatesCommand
             try { Pointer(o, failures, report); } catch (OperationCanceledException ex) { failures.Add("pointer: " + ex.Message); }
             catch (Exception ex) { failures.Add("pointer: " + ex.Message); }
         }
+        if (what is "awake")
+        {
+            try { Awake(o, failures, report); } catch (Exception ex) { failures.Add("awake: " + ex.Message); }
+        }
         return new Result(failures.Count == 0, failures, report);
+    }
+
+    /// <summary>Somebody types: the screen changes a little every now and then. How long does a change take, with a graphics card that
+    /// went to rest in between and with a stream that is told about the input? A small black window jumps to and fro.</summary>
+    private static void Awake(Options o, List<string> failures, Dictionary<string, object?> report)
+    {
+        var display = DisplayCatalog.Read()[0].Info;
+        var every = o.Int("every", 400);
+        var count = o.Int("count", 16);
+        var fps = o.Int("fps", 120);
+        nint box = 0;
+        int left = display.Left + display.Width - 260, top = display.Top + 60;
+        using var host = new WindowThread("bench typing", (_, _, _, _) => null, false);
+        host.Invoke(() =>
+        {
+            box = WindowThread.CreateWindow(0x8 | 0x80 | 0x08000000, 0x80000000 | 0x10000000, left, top, 120, 40, 0, (_, _, _, _) => null);
+            Win.SetWindowPos(box, -1, left, top, 120, 40, 0x50);
+        });
+        try
+        {
+            // Other programs may change the desktop too; what counts is the rate without any input.
+            var usual = 0.0;
+            object Measure(bool stir)
+            {
+                // Decoded but not shown: a window with the stream would be a change of the screen itself.
+                using var viewer = GpuDevice.ForViewer();
+                using var decoder = new VideoDecoder(viewer, o.Codec);
+                using var sync = new GpuSync(viewer);
+                using var target = new GpuPicture(viewer, 2560, 1440, Vortice.DXGI.Format.B8G8R8A8_UNorm);
+                using var source = new VideoSource(display, new VideoFormat(o.Codec, 2560, 1440, fps, 0));
+                Samples encode = new(), decode = new(), whole = new();
+                int all = 0;
+                long wanted = 0;
+                source.Encoded += (in EncodedVideo f) =>
+                {
+                    Interlocked.Increment(ref all);
+                    var now = Clock.Now;
+                    // Only the first picture after a jump counts.
+                    var at = Interlocked.Read(ref wanted);
+                    var first = at != 0 && f.CaptureTicks >= at && Interlocked.CompareExchange(ref wanted, 0, at) == at;
+                    if (!decoder.Decode(f.Data, f.KeyFrame)) return;
+                    decoder.Draw(target.Rtv);
+                    sync.Wait(sync.Mark(), 500);
+                    if (!first) return;
+                    encode.AddTicks(now - f.CaptureTicks);
+                    decode.AddTicks(Clock.Now - now);
+                    whole.AddTicks(Clock.Now - at);
+                };
+                source.Start();
+                Thread.Sleep(2500); // the graphics card comes to rest
+                var from = Interlocked.CompareExchange(ref all, 0, 0);
+                var begin = Clock.Now;
+                for (var i = 0; i < count; i++)
+                {
+                    if (stir) source.Stir();
+                    Thread.Sleep(15); // the time a program needs to answer a key
+                    Interlocked.Exchange(ref wanted, Clock.Now);
+                    host.Invoke(() => Win.SetWindowPos(box, -1, left + (i % 2 == 0 ? 60 : 0), top, 0, 0, 0x11));
+                    Thread.Sleep(every - 15);
+                }
+
+                var rate = (all - from) / (Clock.Ms(Clock.Now - begin) / 1000);
+                if (!stir) usual = rate;
+                else
+                {
+                    if (rate < fps * 0.9) failures.Add($"awake: only {rate:0} pictures per second while there is input");
+                    Thread.Sleep(2500);
+                    from = all;
+                    Thread.Sleep(2000);
+                    if ((all - from) / 2.0 > usual + 12) failures.Add($"awake: still {(all - from) / 2} pictures per second long after the last input");
+                }
+
+                return new { stir, picturesPerSecond = Math.Round(rate, 1), encodeMs = encode.Report(), decodeMs = decode.Report(), changeToDecodedMs = whole.Report() };
+            }
+
+            report["resting"] = Measure(false);
+            report["awake"] = Measure(true);
+
+            // Input while something moves all the time, as in a game: no more pictures than asked for.
+            foreach (var wantedFps in new[] { 60, 120 })
+            {
+                using var moving = new MovingWindow(left - 40, top + 80, 240, 160);
+                using var source = new VideoSource(display, new VideoFormat(o.Codec, 2560, 1440, wantedFps, 0));
+                int fresh = 0, repeats = 0;
+                source.Timing += t => { if (t.Repeat) Interlocked.Increment(ref repeats); else Interlocked.Increment(ref fresh); };
+                source.Start();
+                Thread.Sleep(800);
+                (fresh, repeats) = (0, 0);
+                var begin = Clock.Now;
+                while (Clock.Ms(Clock.Now - begin) < 2500) { source.Stir(); Thread.Sleep(4); }
+                var span = Clock.Ms(Clock.Now - begin) / 1000;
+                report["moving" + wantedFps] = new { fresh = Math.Round(fresh / span, 1), repeats = Math.Round(repeats / span, 1) };
+                if (display.Hz >= wantedFps && (fresh + repeats) / span > wantedFps * 1.06) failures.Add($"awake: {fresh / span:0.0} new and {repeats / span:0.0} repeated pictures per second in a stream of {wantedFps}");
+                if (display.Hz >= wantedFps && fresh / span < wantedFps * 0.94) failures.Add($"awake: only {fresh / span:0.0} new pictures per second in a stream of {wantedFps}");
+            }
+        }
+        finally { host.Invoke(() => Win.DestroyWindow(box)); }
     }
 
     /// <summary>No window of ours, no pointer movement: the desktop delivers no new picture, yet the stream is kept alive.</summary>

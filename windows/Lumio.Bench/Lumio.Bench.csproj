@@ -2,7 +2,8 @@
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup><ProjectReference Include="..\Lumio.Media\Lumio.Media.csproj" /></ItemGroup>
   <Target Name="CopyFfmpeg" AfterTargets="Build">
-    <ItemGroup><Ff Include="$(RuntimeRoot)ffmpeg\*.dll" /></ItemGroup>
+    <ItemGroup><Ff Include="$(RuntimeRoot)ffmpeg\*.dll" /><Sdl Include="$(RuntimeRoot)sdl\*.dll" /></ItemGroup>
+    <Copy SourceFiles="@(Sdl)" DestinationFolder="$(TargetDir)sdl" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(Ff)" DestinationFolder="$(TargetDir)ffmpeg" SkipUnchangedFiles="true" UseHardlinksIfPossible="true" />
   </Target>
 </Project>

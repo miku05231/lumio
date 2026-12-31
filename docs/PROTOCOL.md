@@ -216,8 +216,13 @@ Input is only accepted inside a trusted session.
 Viewer to host, once per second: `{"t":"stats","framesOk","framesLost","shardsLost","shardsTotal",
 "recovered","decodeMs","queueMs","renderFps","rttMs"}`.
 
-Rate control on the host (when automatic): loss above 5 % after FEC or a growing queue → bitrate × 0.8;
-clean for 5 s → + 5 %, never above the chosen maximum; the floor is 2 Mbps.
+Rate control on the host. The bitrate in `start`, `set`, `started` and `config` is what goes over the network: FEC and 160 kbps of
+sound are part of it, so the encoder gets `(bitrate - sound) * 100 / (100 + fecPercent)`. A bitrate that a person chose stays as it is.
+When automatic, a report with lost packets but without a longer round trip only raises the protection. Pictures lost for good, or a
+round trip that rises while the link is in use, lower the bitrate at once to 88 % of what arrived, or by a fifth when that says nothing
+about the link. Then it climbs fast to a little below the rate that failed, probes slowly from there, and forgets that rate after
+20 good reports. The floor is 2 Mbps. `queueMs` is the wait for the display and says nothing about the network. Both hosts follow
+`docs/rate-vectors.json`.
 
 Automatic maximum = `width * height * fps * bpp`, `bpp` = 0.10 for H.264, 0.07 for HEVC, 0.055 for AV1,
 with `fps` above 60 counted at 60 %, limited to 5..120 Mbps.

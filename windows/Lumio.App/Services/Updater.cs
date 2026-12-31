@@ -118,10 +118,12 @@ public static class Updater
     public static async Task<(string? Path, string? Error)> DownloadAsync(UpdateInfo info, string folder, IProgress<double>? progress = null, CancellationToken ct = default)
     {
         Directory.CreateDirectory(folder);
-        foreach (var old in Directory.GetFiles(folder, "Lumio-setup-*")) try { File.Delete(old); } catch (IOException) { }
         string name = "Lumio-setup-" + string.Concat(info.Version.Select(c => char.IsLetterOrDigit(c) || c == '.' || c == '-' ? c : '_')) + Path.GetExtension(new Uri(info.Url).LocalPath);
         if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == false && Path.GetExtension(name) == "") name += ".exe";
         string dest = Path.Combine(folder, name);
+        // Downloaded before, but a recording was still running then.
+        if (File.Exists(dest) && await MatchesAsync(dest, info, ct)) return (dest, null);
+        foreach (var old in Directory.GetFiles(folder, "Lumio-setup-*")) try { File.Delete(old); } catch (IOException) { }
         if (Uri.TryCreate(info.Url, UriKind.Absolute, out var uri))
         {
             if (uri.IsFile) File.Copy(uri.LocalPath, dest, true);
@@ -148,14 +150,18 @@ public static class Updater
             else return (null, "不支持这个下载地址。");
         }
         else return (null, "下载地址格式不对。");
-        string actual;
-        await using (var check = File.OpenRead(dest)) actual = Convert.ToHexString(await SHA256.HashDataAsync(check, ct)).ToLowerInvariant();
-        if (!string.Equals(actual, info.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (!await MatchesAsync(dest, info, ct))
         {
             try { File.Delete(dest); } catch { }
             return (null, "下载的文件校验失败，没有安装。");
         }
         return (dest, null);
+    }
+
+    private static async Task<bool> MatchesAsync(string file, UpdateInfo info, CancellationToken ct)
+    {
+        await using var check = File.OpenRead(file);
+        return string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(check, ct)), info.Sha256.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Puts a verified package in place. The app has to end for that and is opened again afterwards.</summary>

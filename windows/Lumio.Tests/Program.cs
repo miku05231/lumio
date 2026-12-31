@@ -131,6 +131,7 @@ public static class Program
         all.AddRange(ViewersTests.Cases);
         all.AddRange(DecodeLoadTests.Cases);
         all.AddRange(FindingsTests.Cases);
+        all.AddRange(RateTests.Cases);
         // More groups are added here as they are written.
         return all;
     }

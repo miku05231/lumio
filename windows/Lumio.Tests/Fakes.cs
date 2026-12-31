@@ -342,6 +342,9 @@ public sealed class FakeMediaFactory : IMediaFactory
 
 public sealed class FakeVideoSource : IVideoSource
 {
+    int _stirred;
+    public int Stirred => Volatile.Read(ref _stirred);
+    public void Stir() => Interlocked.Increment(ref _stirred);
     readonly FakeMediaFactory _factory;
     readonly DisplayInfo _display;
     readonly PreciseWaiter _waiter = new();

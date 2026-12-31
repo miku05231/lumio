@@ -355,27 +355,44 @@ public sealed partial class SessionDock : UserControl
 
     private StackPanel QualityPanel()
     {
-        var s = Hub.Settings;
+        var p = C.Picture;
+        var modes = new Segments { HorizontalAlignment = HorizontalAlignment.Stretch };
+        void Take(DevicePicture next) { _view.SetPicture(p = _view.Named(next)); modes.Selected = p.Mode.ToString(); }
         Segments Choice(string name, (string, string)[] items, string now, Action<string> set)
         {
             var g = new Segments { HorizontalAlignment = HorizontalAlignment.Stretch };
             g.Fill(name, items);
             g.Selected = now;
-            g.Chosen += v => { set(v); Hub.SaveSettings(); };
+            g.Chosen += set;
             return g;
         }
         var actual = Ui.Text("", "Text12Soft", TextWrapping.Wrap);
         void Fill() => actual.Text = C.Session?.Format is { } f ? $"现在是 {f.Width}×{f.Height}，{f.Fps} fps，{Units.Codec(f.Codec)}，{f.BitrateKbps / 1000.0:0} Mbps" : "还没有画面";
         Fill();
         _panelRefresh.Add(Fill);
-        var rate = new BitratePicker { Kbps = s.BitrateKbps };
-        rate.Chosen += v => { s.BitrateKbps = v; Hub.SaveSettings(); C.Session?.SetBitrate(v); };
+        var size = Choice("分辨率", Quality.Resolutions, p.Resolution, v => Take(p with { Resolution = v }));
+        var fps = Choice("帧率", Quality.Rates, p.Fps.ToString(), v => Take(p with { Fps = int.Parse(v) }));
+        var codec = Choice("编码", Quality.Codecs, p.Codec, v => Take(p with { Codec = v }));
+        var rate = new BitratePicker { Kbps = p.BitrateKbps };
+        rate.Chosen += v => Take(p with { BitrateKbps = v });
+        modes.Fill("画质模式", PictureModes.All.Select(m => (m.ToString(), PictureModes.Label(m))).ToArray());
+        modes.Selected = _view.Named(p).Mode.ToString();
+        modes.Chosen += v =>
+        {
+            var mode = Enum.Parse<PictureMode>(v);
+            // The values below stay as they are; the person changes them there.
+            if (mode == PictureMode.Custom) return;
+            var m = _view.MonitorSize();
+            Take(PictureModes.Resolve(mode, m.Width, m.Height, _view.Chrome.Hz));
+            (size.Selected, fps.Selected, codec.Selected, rate.Kbps) = (p.Resolution, p.Fps.ToString(), p.Codec, p.BitrateKbps);
+        };
         return Ui.Column(12, Ui.Column(0, Head("画质"), actual),
-            Block("分辨率，切换时会重新连接", Choice("分辨率", Quality.Resolutions, s.Resolution, v => { s.Resolution = v; _view.Restart(); })),
-            Block("帧率", Choice("帧率", Quality.Rates, s.Fps.ToString(), v => { s.Fps = int.Parse(v); C.Session?.SetFps(s.Fps); })),
+            Block("模式，只对这台设备有效。“游戏”延迟最低，其他更平稳", modes),
+            Block("分辨率，切换时会重新连接", size),
+            Block("帧率", fps),
             Block("码率", rate),
-            Block("编码，切换时会重新连接", Choice("编码", Quality.Codecs, s.Codec, v => { s.Codec = v; _view.Restart(); })),
-            Block("画面大小", Choice("画面大小", Quality.Scales, s.Scale, v => { s.Scale = v; _view.ApplyScale(); })));
+            Block("编码，切换时会重新连接", codec),
+            Block("画面大小", Choice("画面大小", Quality.Scales, Hub.Settings.Scale, v => { Hub.Settings.Scale = v; Hub.SaveSettings(); _view.ApplyScale(); })));
     }
 
     private StackPanel InputPanel()
@@ -529,6 +546,7 @@ public sealed partial class SessionDock : UserControl
     {
         var p = Ui.Column(8,
             Tile("截图", null, () => { ClosePanel(); _view.TakeSnapshot(); }, glyph: "\uE722"),
+            Tile(C.Recorder == null ? "录像" : "停止录像", null, () => { ClosePanel(); _view.ToggleRecording(); }, glyph: C.Recorder == null ? "\uE714" : "\uE71A"),
             Tile("选择全屏显示器", null, () => Open("monitors"), glyph: "\uE7F4"));
         if (!_view.OwnWindow) p.Children.Add(Tile("移到独立窗口", null, () => { ClosePanel(); _view.RequestPopOut(); }, glyph: "\uE8A7"));
         if (C.IsPhone)

@@ -148,20 +148,22 @@ class MiscTest {
 
     @Test fun rateFollowsTheNetwork() {
         val c = RateController(20_000)
-        fun report(lost: Long, shards: Long = 0, queue: Double = 1.0) = c.onReport(RateController.Report(60 - lost, lost, shards, 1000, queue, 3.0, 4.0))
+        // 1500 packets are 17 of the 20 Mbps: the link is in use, so what is lost says something about it.
+        fun report(lost: Long, shards: Long = 0, queue: Double = 1.0) = c.onReport(RateController.Report(60 - lost, lost, shards, 1500, queue, 3.0, 4.0))
         report(6)
         assertEquals(16_000, c.kbps)
         repeat(30) { report(20) }
         assertEquals(2_000, c.kbps)
         repeat(400) { report(0) }
         assertEquals(20_000, c.kbps)
-        report(0, shards = 100)
+        report(0, shards = 150)
         assertEquals(35, c.fecPercent)
         repeat(60) { report(0) }
         assertEquals(5, c.fecPercent)
-        report(0, queue = 20.0); report(0, queue = 30.0)
-        assertEquals(16_000, c.kbps)
-        assertTrue(c.encoderKbps(true) * 105 / 100 + 160 <= 16_010)
+        // The wait for the display of the viewer says nothing about the network: 120 pictures a second on a 60 Hz monitor always wait.
+        repeat(20) { report(0, queue = 20.0); report(0, queue = 30.0) }
+        assertEquals(20_000, c.kbps)
+        assertTrue(c.encoderKbps(true) * 105 / 100 + 160 <= 20_010)
         // 1080p60 HEVC
         assertEquals(8_709, automaticBitrateKbps(VideoCodec.HEVC, 1920, 1080, 60))
     }

@@ -195,6 +195,12 @@ sealed class DiscoveryService : IAsyncDisposable
     void Handle(Endpoint endpoint, ReadOnlySpan<byte> data, IPEndPoint from)
     {
         if (Wire.ReadAnnouncement(data) is not { M: "lumio" } a) return;
+        if (a.T == "who" && string.IsNullOrEmpty(a.Fp))
+        {
+            // The phone asks without saying who it is. The answer holds nothing that is not announced every few seconds anyway.
+            if (MayReply()) SendTo(endpoint, Build("here", endpoint.Net), from);
+            return;
+        }
         if (DeviceIds.ParseFingerprint(a.Fp) is not { } raw || a.Fp == _ownFingerprint) return;
         // The id must follow from the fingerprint, so nobody can sit on the id of another device.
         if (a.Id != DeviceIds.FromFingerprint(raw)) return;
