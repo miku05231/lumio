@@ -109,6 +109,17 @@ public sealed class Hub : IAsyncDisposable
         catch (Exception e) { Log.Error(failure, e); Say($"{failure}：{e.Message}", NoticeKind.Warning); }
     }
 
+    private readonly Dictionary<string, Task> _parting = [];
+    /// <summary>A session with this device is ending.</summary>
+    public void Parting(string device, Task ending) => _parting[device] = ending;
+    /// <summary>Completes when no session with this device is ending any more. Never fails and never takes long.</summary>
+    public async Task Parted(string device)
+    {
+        if (!_parting.TryGetValue(device, out var ending)) return;
+        await Task.WhenAny(ending, Task.Delay(3000));
+        if (ending.IsCompleted && _parting.GetValueOrDefault(device) == ending) _parting.Remove(device);
+    }
+
     public RemoteDevice? Device(string id) => Node.Devices.FirstOrDefault(d => d.Id == id);
     public SessionController? SessionOf(string deviceId) => Sessions.FirstOrDefault(s => s.Device?.Id == deviceId);
     public void RaiseSessions() => SessionsChanged?.Invoke();
@@ -233,6 +244,8 @@ public sealed class Hub : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         foreach (var s in Sessions.ToList()) await s.CloseAsync();
+        // A session that was ended a moment ago, for example by closing the window, still keeps its last picture and says goodbye.
+        await Task.WhenAny(Task.WhenAll(_parting.Values.ToList()), Task.Delay(2000));
         Store.Flush();
         await Node.DisposeAsync();
         Parts.Thumbnail.Dispose();

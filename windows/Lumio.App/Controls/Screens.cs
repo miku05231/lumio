@@ -184,7 +184,7 @@ public sealed partial class ScreenLight : Grid
         Moves.Visual(this).Opacity = 0;
     }
 
-    public bool On { set { _on = value; Moves.Fade(this, value && !_first ? 1 : 0, TimeSpan.FromMilliseconds(420)); } }
+    public bool On { set { _on = value; Moves.Fade(this, value && !_first ? 1 : 0, Moves.Glow); } }
 
     public void Take(byte[] bgra, int width, int height)
     {
@@ -303,7 +303,7 @@ public sealed partial class LatencyBar : UserControl
     private static void Spring(CompositionObject g, string property, Vector2 to)
     {
         var a = g.Compositor.CreateSpringVector2Animation();
-        a.FinalValue = to; a.DampingRatio = Moves.SettleDamping; a.Period = Moves.SettlePeriod;
+        a.FinalValue = to; a.DampingRatio = Moves.Damping; a.Period = Moves.SettlePeriod;
         g.StartAnimation(property, a);
     }
 }

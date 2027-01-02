@@ -43,26 +43,40 @@ Spacing in steps of 4; panels breathe with 20 to 24. One soft shadow level for t
 
 ## Motion
 
-Physical springs, interruptible, only on transform and opacity. Nothing loops while idle except the
-radar sweep during an active search and the breathing dot of a live session.
+What is clicked happens at once; a motion only accompanies it. This tempo is from 2027-01-01; the first one had felt slow.
 
-| name | Windows (Period, damping) | Android (stiffness, damping) | at rest after | use |
+| name | Windows (Period) | Android (stiffness) | there after | use |
 |---|---|---|---|---|
-| `press` | 34 ms, 0.70, scale 0.97 | 860, 0.70 | about 190 ms | buttons, screens |
-| `settle` | 56 ms, 0.82 | 320, 0.82 | about 270 ms | position, sheets, pages |
-| `morph` | 80 ms, 0.90 | 156, 0.90 | about 420 ms | device screen to session and back |
-| `fade` | 140 ms out, 200 ms in, cubic (0.2, 0, 0, 1) | the same | | content changes |
-| `stagger` | 28 ms per item, at most 8 | the same | | first appearance of a list |
+| `press` | 20 ms | 2500 | about 90 ms | buttons, screens; scale 0.97, 0.94 when smaller than 72 |
+| `settle` | 25 ms | 1600 | about 120 ms | pages, panels, sheets, marks, notices |
+| `morph` | 40 ms | 625 | about 190 ms | device screen to session and back |
+| `fade` | 80 ms in, 60 ms out | the same | | everything that appears or goes |
 
-The Windows compositor uses 1 / Period as angular frequency (measured from recordings), Compose uses the square root of the
-stiffness. A spring rests after about 4 / (damping x frequency). Check changes with tools/record-tour.ps1 and tools/strip.py.
-Motion is "full" by default; "follow the system" and "reduced" are choices in the settings.
+Every spring has the damping 0.9: no visible swing. The Windows compositor uses 1 / Period as angular frequency (measured from recordings), Compose uses
+the square root of the stiffness, so both columns are the same springs. "There" means within 2 percent. Fades follow the curve (0, 0, 0, 1): 45 percent
+are done after a tenth of the time. A curve that begins slowly looks late, however short it is.
 
-The way in: the page behind steps back to 94 % and darkens, the screen grows, the words come only when it has arrived. The way
-out: the black around the picture stays behind, only the picture goes home and stays there as the last picture of the device.
+Rules:
+1. The state changes in the frame of the click, and the input belongs to the new state from then on. What still moves is a picture without hit testing.
+   Nothing waits for the end of a motion.
+2. No delay, no exit before an entry, no items one after the other. New content can be read within 100 ms.
+3. Work that takes the UI thread a while (graphics device, decoder, drivers, files) begins after the first frame (`Moves.AfterFrame`), or earlier, while nobody
+   does anything (`MainWindow.Warm`).
+4. A motion starts from where things are now, so it can turn round half way.
+5. The more often, the less: a colour under the pointer changes without motion, a page opened from the keyboard just stands there, numbers that change all the
+   time do not roll, nothing glides while somebody types.
+6. Views are kept and get new values. A row, a button or a dot that is built again blinks, forgets its motion and swallows a click.
+7. All numbers come from one table per platform (`Moves`, `LumioMotion`). `Lumio.exe --demo --test quick` checks the budget: a page is drawn 60 ms after
+   the click at the latest, a device begins to open after 90, input is free in the click frame.
 
-Rules: reaction to a press within one frame. Exits are faster than entries. Numbers roll, they do not
-jump. With "reduce motion" (system or app setting) everything becomes a 120 ms fade.
+Nothing loops while idle except the radar sweep during an active search and the breathing dot of a live session. Motion is "full" by default; "follow the
+system" and "reduced" are choices in the settings: then things change place without moving and only the short fades stay.
+
+The way in: the page behind darkens, the last picture of the device grows, the title strip says at once that it connects. A card comes only when that takes longer
+than 600 ms (a connection in the same network stands after about 400), 900 ms after a change of the picture. The way out: the page is there and takes clicks, the black around the picture stays behind, and only the picture goes
+home and stays there as the last picture of the device. A new session with the same device waits for the goodbye of the old one (`Hub.Parted`), without showing it.
+
+Measure changes with tools/record-tour.ps1; the recording itself loses pictures, so it shows lengths, not the frame rate.
 
 ## Windows window (1080 x 720, minimum 880 x 600)
 
@@ -90,7 +104,7 @@ jump. With "reduce motion" (system or app setting) everything becomes a 120 ms f
 ## Session window
 
 Picture edge to edge on black. A dock of pill shape hides at the top centre as a 48 x 5 handle; it
-slides down on hover or when the pointer rests at the top edge, and goes away after 2.5 s.
+slides down on hover or when the pointer rests at the top edge for 70 ms, and goes away after 2.5 s.
 Dock: 显示器, 画质, 键鼠模式, 声音, 快捷键, 文件, 隐私屏, 全屏, 断开 (coral). Panels grow out of the
 button that opened them. The performance overlay is one line of tabular numbers, expandable to a
 stacked latency bar (采集编码 / 网络 / 解码 / 显示).

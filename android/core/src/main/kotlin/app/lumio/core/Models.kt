@@ -1,6 +1,6 @@
 package app.lumio.core
 
-const val APP_VERSION = "1.3.0"
+const val APP_VERSION = "1.4.0"
 const val PROTOCOL_VERSION = 1
 const val DISCOVERY_PORT = 47830
 const val CONTROL_PORT = 47831

@@ -47,16 +47,19 @@ object ScreenStore {
         }
     }
 
-    /** Copies what the surface shows now. [done] is always called, on the main thread. */
-    fun take(fingerprint: String, view: SurfaceView?, done: () -> Unit = {}) {
+    /** Copies what the surface shows now. Nobody waits for it; the request itself can block until the copy is made, so the main thread does not make it. */
+    fun take(fingerprint: String, view: SurfaceView?) {
         val w = view?.width ?: 0
         val h = view?.height ?: 0
-        if (view == null || w < 2 || h < 2 || !view.holder.surface.isValid) { done(); return }
+        val surface = view?.holder?.surface
+        if (surface == null || w < 2 || h < 2 || !surface.isValid) return
         val k = (LONG_SIDE.toFloat() / maxOf(w, h)).coerceAtMost(1f)
-        val target = Bitmap.createBitmap((w * k).toInt().coerceAtLeast(2), (h * k).toInt().coerceAtLeast(2), Bitmap.Config.ARGB_8888)
-        try {
-            PixelCopy.request(view, target, { result -> if (result == PixelCopy.SUCCESS) put(fingerprint, target); done() }, main)
-        } catch (_: IllegalArgumentException) { done() } // the surface went away in between
+        disk.execute {
+            val target = Bitmap.createBitmap((w * k).toInt().coerceAtLeast(2), (h * k).toInt().coerceAtLeast(2), Bitmap.Config.ARGB_8888)
+            try {
+                PixelCopy.request(surface, target, { result -> if (result == PixelCopy.SUCCESS) put(fingerprint, target) }, main)
+            } catch (_: IllegalArgumentException) {} // the surface went away in between
+        }
     }
 
     private fun file(fingerprint: String): File? =

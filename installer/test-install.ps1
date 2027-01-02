@@ -22,7 +22,7 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $realData = Join-Path $env:LOCALAPPDATA 'Lumio'
 
 $props = Get-Content (Join-Path $root 'windows\Directory.Build.props') -Raw -Encoding UTF8
-$version = '1.3.0'
+$version = '1.4.0'
 if ($props -match '<Version>([^<]+)</Version>') { $version = $Matches[1].Trim() }
 $setup = Join-Path $root "dist\Lumio-$version-win-x64-setup.exe"
 $payloadDir = Join-Path $root 'dist\win-x64'

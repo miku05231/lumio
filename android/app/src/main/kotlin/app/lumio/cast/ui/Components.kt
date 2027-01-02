@@ -1,21 +1,17 @@
 package app.lumio.cast.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -26,12 +22,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -39,10 +36,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,8 +52,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import kotlinx.coroutines.delay
 
 val LocalHapticsEnabled = staticCompositionLocalOf { true }
 
@@ -94,28 +94,16 @@ fun LumioCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalLumioColors.current
-    val motion = LocalLumioMotion.current
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && onClick != null) motion.pressScale else 1f,
-        animationSpec = motion.press(), label = "card-press")
     val shapeTint = if (floating) {
         Modifier.shadow(10.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.16f), spotColor = Color.Black.copy(alpha = 0.18f))
     } else Modifier
     Surface(
-        modifier = modifier.scale(scale).then(shapeTint),
+        modifier = modifier.then(shapeTint).then(if (onClick != null) Modifier.pressable(shape, onClick = onClick) else Modifier),
         shape = shape, color = color,
         border = if (border) BorderStroke(1.dp, colors.line) else null,
         tonalElevation = 0.dp, shadowElevation = 0.dp,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (onClick != null) Modifier.clickable(source, LocalIndication.current, onClick = onClick) else Modifier)
-                .padding(padding),
-            content = content,
-        )
+        Column(modifier = Modifier.fillMaxWidth().padding(padding), content = content)
     }
 }
 
@@ -132,13 +120,7 @@ fun LumioButton(
     haptic: Boolean = LocalHapticsEnabled.current,
 ) {
     val colors = LocalLumioColors.current
-    val motion = LocalLumioMotion.current
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) motion.pressScale else 1f,
-        animationSpec = motion.press(), label = "button-press")
     val shape = RoundedCornerShape(8.dp)
     val bg = when {
         !enabled -> colors.surfaceHigh
@@ -154,16 +136,15 @@ fun LumioButton(
     }
     val borderColor = if (!enabled || (!primary && !danger)) colors.line else Color.Transparent
     Surface(
-        modifier = modifier.scale(scale),
+        modifier = modifier.pressable(shape, enabled, Role.Button, ripple(color = fg)) {
+            if (haptic) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        },
         shape = shape, color = bg, border = BorderStroke(1.dp, borderColor),
         tonalElevation = 0.dp, shadowElevation = 0.dp,
     ) {
         Row(
             modifier = Modifier
-                .clickable(source, LocalIndication.current, enabled = enabled, role = Role.Button) {
-                    if (haptic) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onClick()
-                }
                 .defaultMinSize(minHeight = if (compact) 40.dp else 52.dp)
                 .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (compact) 8.dp else 12.dp),
             horizontalArrangement = Arrangement.Center,
@@ -178,11 +159,12 @@ fun LumioButton(
     }
 }
 
+/** Only shows the state; the row around it takes the touch. */
 @Composable
-fun LumioSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
+fun LumioSwitch(checked: Boolean, enabled: Boolean = true) {
     val colors = LocalLumioColors.current
     Switch(
-        checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
+        checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.minimumInteractiveComponentSize(),
         colors = SwitchDefaults.colors(
             checkedThumbColor = colors.onTeal, checkedTrackColor = colors.teal, checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = colors.inkSoft, uncheckedTrackColor = colors.surfaceHigh, uncheckedBorderColor = colors.line,
@@ -201,8 +183,11 @@ fun SettingSwitchRow(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalLumioColors.current
+    val press = rememberPress()
+    val source = remember { MutableInteractionSource() }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().toggleable(checked, source, null, enabled, Role.Switch, onChange)
+            .pressInput(press, enabled).pressLayer(press, RoundedCornerShape(8.dp)).indication(source, LocalIndication.current).padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) { leading(); Spacer(Modifier.width(14.dp)) }
@@ -214,7 +199,7 @@ fun SettingSwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        LumioSwitch(checked, onChange, enabled)
+        LumioSwitch(checked, enabled)
     }
 }
 
@@ -254,7 +239,8 @@ fun IconBadge(icon: ImageVector, tint: Color? = null, size: Dp = 48.dp) {
 }
 
 /**
- * Digits roll vertically when their value changes; static glyphs stay put. Tabular figures keep the width steady.
+ * A number in tabular figures. What changed rolls by a part of the line; a number that changes again and again is only set, because a digit that is
+ * always on its way can never be read.
  */
 @Composable
 fun RollingNumber(
@@ -262,29 +248,33 @@ fun RollingNumber(
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
     color: Color = LocalLumioColors.current.ink,
-    reduceMotion: Boolean = LocalLumioMotion.current.reduceMotion,
 ) {
     val motion = LocalLumioMotion.current
+    // No state: the next change asks for it, and nothing has to be composed when it turns calm.
+    val calm = remember { booleanArrayOf(false) }
+    LaunchedEffect(text) {
+        calm[0] = false
+        delay(motion.calmMs)
+        calm[0] = true
+    }
+    val face = style.merge(tabular).copy(color = color)
     Row(modifier.semantics { contentDescription = text }, verticalAlignment = Alignment.CenterVertically) {
-        text.forEachIndexed { index, ch ->
-            if (ch.isDigit()) {
-                AnimatedContent(
-                    targetState = ch,
-                    transitionSpec = {
-                        if (reduceMotion) {
-                            fadeIn(tween(120)) togetherWith fadeOut(tween(120))
-                        } else {
-                            (slideInVertically(motion.settle()) { h -> h } + fadeIn(tween(140))) togetherWith
-                                (slideOutVertically(motion.settle()) { h -> -h } + fadeOut(tween(140))) using
-                                SizeTransform(clip = false)
-                        }
-                    },
-                    label = "roll-$index",
-                ) { digit -> Text(digit.toString(), style = style.merge(tabular).copy(color = color)) }
-            } else {
-                Text(ch.toString(), style = style.merge(tabular).copy(color = color))
-            }
-        }
+        text.forEach { ch -> if (ch.isDigit()) Digit(ch, calm, face) else Text(ch.toString(), style = face) }
+    }
+}
+
+@Composable
+private fun Digit(digit: Char, calm: BooleanArray, style: TextStyle) {
+    val motion = LocalLumioMotion.current
+    val last = remember { charArrayOf(digit) }
+    val old = remember(digit) { last[0].takeIf { it != digit && calm[0] }.also { last[0] = digit } }
+    val turn = remember(digit) { Animatable(if (old == null) 1f else 0f) }
+    LaunchedEffect(turn) { turn.animateTo(1f, motion.fade(motion.rollMs)) }
+    val rolling by remember(turn) { derivedStateOf { turn.value < 1f } }
+    val way = if (motion.reduceMotion) 0f else motion.rollPart
+    Box {
+        if (old != null && rolling) Text(old.toString(), style = style, modifier = Modifier.graphicsLayer { alpha = 1f - turn.value; translationY = -way * size.height * turn.value })
+        Text(digit.toString(), style = style, modifier = Modifier.graphicsLayer { alpha = turn.value; translationY = way * size.height * (1f - turn.value) })
     }
 }
 
@@ -328,6 +318,29 @@ fun FloatingSurface(
     Surface(modifier = shaped, shape = shape, color = color, border = BorderStroke(1.dp, colors.line), tonalElevation = 0.dp, shadowElevation = 0.dp) { content() }
 }
 
+/**
+ * A question in a window of its own, for the focus and the back button, but with the motion of this app: the animation of the system is switched off.
+ * The window stays until its content has faded, and from the first frame of that on it takes no touches.
+ */
+@Composable
+fun LumioDialog(open: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val motion = LocalLumioMotion.current
+    val shown = remember { MutableTransitionState(false) }
+    shown.targetState = open
+    if (!shown.currentState && !shown.targetState) return
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setWindowAnimations(0)
+            window?.setFlags(if (open) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        }
+        // The margin is inside, or the shadow would be cut off while it fades.
+        AnimatedVisibility(shown, enter = motion.appear() + scaleIn(motion.settleScale(), motion.pressScale), exit = motion.vanish()) {
+            Box(Modifier.padding(20.dp)) { content() }
+        }
+    }
+}
+
 /** Simple tappable row used in settings and sheet lists. */
 @Composable
 fun ActionRow(
@@ -342,7 +355,7 @@ fun ActionRow(
 ) {
     val colors = LocalLumioColors.current
     Row(
-        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f).clickable(enabled = enabled, onClick = { if (enabled) onClick() }).padding(vertical = 12.dp),
+        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f).pressable(RoundedCornerShape(8.dp), enabled, onClick = onClick).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = tint ?: colors.inkSoft, modifier = Modifier.size(22.dp))

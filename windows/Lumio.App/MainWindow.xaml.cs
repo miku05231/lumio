@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Lumio.App.Controls;
 using Lumio.App.Motion;
@@ -32,6 +33,8 @@ public sealed partial class MainWindow : Window
     private PairingSheet? _pairing;
     private SessionView? _session;
     private SessionView? _spare;
+    /// <summary>Set while the picture of a session that has ended still flies home: puts it away at once.</summary>
+    private Action? _land;
     private Task _closing = Task.CompletedTask;
     private bool _hostNoticed;
     private const int PrivacyHotkeyId = 0x7001;
@@ -74,6 +77,7 @@ public sealed partial class MainWindow : Window
         foreach (var (key, title, glyph) in Items)
         {
             var b = Ui.Button("RailButton", Ui.Row(12, Ui.Icon(glyph), new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center }), () => Go(key), title);
+            b.ClickMode = ClickMode.Press; // going to a page harms nothing, so it need not wait for the button to come up again
             _rail[key] = b;
             Rail.Children.Add(b);
         }
@@ -101,31 +105,60 @@ public sealed partial class MainWindow : Window
         AddKeys();
         ApplyTheme();
         ShowLive();
+        var idle = DispatcherQueue.CreateTimer();
+        (idle.Interval, idle.IsRepeating) = (TimeSpan.FromSeconds(1.2), false);
+        idle.Tick += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Warm);
+        Root.Loaded += (_, _) => idle.Start();
+    }
+
+    /// <summary>Builds what the first click would otherwise have to wait for: the other pages and the view of a session.</summary>
+    private void Warm()
+    {
+        if (_session != null || _land != null) return;
+        try
+        {
+            foreach (var p in _pages.Values.Where(p => p.Visibility == Visibility.Collapsed))
+            {
+                // Measured and arranged once in the same turn, so nothing of it is ever drawn.
+                p.Visibility = Visibility.Visible;
+                p.UpdateLayout();
+                p.Visibility = Visibility.Collapsed;
+            }
+            if (_spare != null) return;
+            var view = MakeView(new SessionController(_hub, "", StreamMode.Mirror));
+            view.Leaving = true;
+            SessionLayer.Children.Add(view);
+            view.UpdateLayout();
+            SessionLayer.Children.Remove(view);
+            view.Release();
+            _spare = view;
+        }
+        catch (Exception e) { Log.Error("warm up", e); }
     }
 
     public FrameworkElement View => Root;
     /// <summary>True when a person can see this window now.</summary>
-    public bool OnScreen => AppWindow.IsVisible && !Chrome.Minimized;
+    public bool OnScreen => AppWindow is { IsVisible: true } && !Chrome.Minimized; // a timer may still ask after the window has closed
 
     // ---------------------------------------------------------------- navigation
 
     public string Page => _page;
 
-    public void Go(string page)
+    /// <param name="still">From the keyboard: who types a shortcut looks at the result, not at the way there.</param>
+    public void Go(string page, bool still = false)
     {
         if (!_pages.ContainsKey(page) || page == _page) return;
-        if (_pages.TryGetValue(_page, out var old)) Moves.Exit(old, new Vector3(0, 0, 0));
+        if (_pages.TryGetValue(_page, out var old)) old.Visibility = Visibility.Collapsed;
         bool first = _page == "";
         _page = page;
         var now = _pages[page];
-        if (first) { now.Visibility = Visibility.Visible; }
-        else Moves.Enter(now, new Vector3(0, 10, 0), TimeSpan.FromMilliseconds(60));
+        if (first || still) Moves.Stand(now); else Moves.Enter(now, new Vector3(0, 8, 0));
         foreach (var (key, b) in _rail)
         {
             b.Style = Look.Style(key == page ? "RailButtonOn" : "RailButton");
             AutomationProperties.SetItemStatus(b, key == page ? "已选中" : "");
         }
-        PlaceMark(!first);
+        PlaceMark(!first && !still);
         (now as IPage)?.Shown();
     }
 
@@ -145,10 +178,10 @@ public sealed partial class MainWindow : Window
             Root.KeyboardAccelerators.Add(a);
         }
         Root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
-        Key(VirtualKey.Number1, VirtualKeyModifiers.Control, () => Go("devices"));
-        Key(VirtualKey.Number2, VirtualKeyModifiers.Control, () => Go("files"));
-        Key(VirtualKey.Number3, VirtualKeyModifiers.Control, () => Go("settings"));
-        Key(VirtualKey.F, VirtualKeyModifiers.Control, () => { Go("devices"); Devices.FocusSearch(); });
+        Key(VirtualKey.Number1, VirtualKeyModifiers.Control, () => Go("devices", true));
+        Key(VirtualKey.Number2, VirtualKeyModifiers.Control, () => Go("files", true));
+        Key(VirtualKey.Number3, VirtualKeyModifiers.Control, () => Go("settings", true));
+        Key(VirtualKey.F, VirtualKeyModifiers.Control, () => { Go("devices", true); Devices.FocusSearch(); });
         Key(VirtualKey.F5, VirtualKeyModifiers.None, () => Devices.Search());
     }
 
@@ -157,7 +190,26 @@ public sealed partial class MainWindow : Window
     private void ShowLive()
     {
         _session?.Redraw();
+        var blocks = new List<(string Name, string Note, string Button, Action Stop, object Of)>();
+        if (_hub.Node.Host is { Phase: HostPhase.Active } h)
+        {
+            blocks.Add((h.ViewerName ?? "其他设备", "正在查看这台电脑", "断开" + h.ViewerName, _hub.Node.DisconnectViewer, _hub));
+            if (!_hostNoticed)
+            {
+                _hostNoticed = true;
+                if (_session == null)
+                    _hub.Say($"{h.ViewerName ?? "其他设备"} 正在{(_hub.Settings.AllowControl ? "控制" : "查看")}这台电脑", NoticeKind.Warning, "断开", _hub.Node.DisconnectViewer);
+            }
+        }
+        else _hostNoticed = false;
+        foreach (var s in _hub.Sessions.ToList())
+            if (_session?.Controller != s) blocks.Add((s.Name, s.Phase == SessionPhase.Streaming ? "已连接" : "正在连接", "断开" + s.Name, () => s.CloseAsync().Watch("close session"), s));
+        // The host reports its numbers every second. Building the same again would stop the breathing dot and swallow a click on the button.
+        if (_live.SequenceEqual(blocks.Select(b => (b.Name, b.Note, b.Of)))) return;
+        _live = blocks.Select(b => (b.Name, b.Note, b.Of)).ToList();
         RailLive.Children.Clear();
+        foreach (var b in blocks) Block(b.Name, b.Note, b.Button, b.Stop);
+
         void Block(string name, string note, string button, Action stop)
         {
             var text = Ui.Column(0, Ui.Text(name, "Text13Strong"), Ui.Text(note, "Text12Soft"));
@@ -173,20 +225,9 @@ public sealed partial class MainWindow : Window
             b.Margin = new Thickness(20, 0, 0, 0);
             RailLive.Children.Add(b);
         }
-        if (_hub.Node.Host is { Phase: HostPhase.Active } h)
-        {
-            Block(h.ViewerName ?? "其他设备", "正在查看这台电脑", "断开" + h.ViewerName, _hub.Node.DisconnectViewer);
-            if (!_hostNoticed)
-            {
-                _hostNoticed = true;
-                if (_session == null)
-                    _hub.Say($"{h.ViewerName ?? "其他设备"} 正在{(_hub.Settings.AllowControl ? "控制" : "查看")}这台电脑", NoticeKind.Warning, "断开", _hub.Node.DisconnectViewer);
-            }
-        }
-        else _hostNoticed = false;
-        foreach (var s in _hub.Sessions.ToList())
-            if (_session?.Controller != s) Block(s.Name, s.Phase == SessionPhase.Streaming ? "已连接" : "正在连接", "断开" + s.Name, () => s.CloseAsync().Watch("close session"));
     }
+
+    private List<(string Name, string Note, object Of)> _live = [];
 
     // ---------------------------------------------------------------- pairing and host notices
 
@@ -216,6 +257,7 @@ public sealed partial class MainWindow : Window
             if (running == _session?.Controller) Chrome.BringForward(); else SessionWindow.Find(running)?.Chrome.BringForward();
             return;
         }
+        _land?.Invoke();
         var controller = new SessionController(_hub, target, mode);
         _hub.Sessions.Add(controller);
         if (_session != null || _hub.Store.Value.SessionsInOwnWindow)
@@ -232,13 +274,7 @@ public sealed partial class MainWindow : Window
             view.Leaving = false;
             view.Reuse(controller);
         }
-        else
-        {
-            view = new SessionView(_hub, controller, Chrome, false);
-            view.CloseRequested += () => EndSession(view);
-            view.PopOutRequested += () => PopOut(view);
-            view.Grown += () => { if (_session == view && !view.Leaving) { Home.Visibility = Visibility.Collapsed; Rise(); } };
-        }
+        else view = MakeView(controller);
         _session = view;
         _origin = from?.Sheet;
         _beforeSession = Chrome.Remember();
@@ -247,64 +283,89 @@ public sealed partial class MainWindow : Window
         view.Attach(this);
         Rect? start = _origin == null ? null : RectOf(_origin);
         if (_origin != null) Moves.Visual(_origin).Opacity = 0;
-        Sink(true);
+        Dim(true);
         view.Grow(start, from?.Picture, from?.Picture == null ? null : from.Sheet.ActualWidth / from.Sheet.ActualHeight);
         PaintCaption();
-        controller.Start(view.MonitorSize());
         if (fullScreen) view.SetFullScreen(true);
         ShowLive();
+        // Opening the graphics device, the decoder and the connection takes the UI thread a while. The screen is growing by then.
+        Moves.AfterFrame(() => controller.BeginAsync(view.MonitorSize()).Watch("connect"));
     }
 
-    /// <summary>The page steps back a little while a screen comes forward, and returns when it goes home.</summary>
-    private void Sink(bool away)
+    private SessionView MakeView(SessionController controller)
     {
-        if (Moves.Reduced) return;
-        var v = Moves.Visual(Home);
-        v.CenterPoint = new((float)Home.ActualWidth / 2, (float)Home.ActualHeight / 2, 0);
-        var far = new Vector3(0.94f, 0.94f, 1);
-        v.StopAnimation("Scale");
-        v.Scale = away ? Vector3.One : far;
-        Moves.Morph(v, "Scale", away ? far : Vector3.One);
-        v.StopAnimation("Opacity");
-        v.Opacity = away ? 1 : 0;
-        Moves.Fade(v, away ? 0.35f : 1, TimeSpan.FromMilliseconds(260));
+        var view = new SessionView(_hub, controller, Chrome, false);
+        view.CloseRequested += () => EndSession(view);
+        view.PopOutRequested += () => PopOut(view);
+        view.Grown += () => { if (_session == view && !view.Leaving) { Home.Visibility = Visibility.Collapsed; Light(1); } };
+        return view;
     }
 
-    private void Rise() { var v = Moves.Visual(Home); v.StopAnimation("Scale"); v.StopAnimation("Opacity"); v.Scale = Vector3.One; v.Opacity = 1; }
+    private const float Dimmed = 0.35f;
+
+    /// <summary>The page behind goes darker while a screen comes forward, and is back before the screen has arrived home.</summary>
+    private void Dim(bool away) => Moves.Fade(Home, away ? Dimmed : 1, Moves.FadeIn);
+
+    private void Light(float opacity) { var v = Moves.Visual(Home); v.StopAnimation("Opacity"); v.Opacity = opacity; }
 
     /// <summary>Where the element is at rest: a scale that is still moving does not count.</summary>
     private Rect RectOf(FrameworkElement e) => e.TransformToVisual(Root).TransformBounds(new Rect(0, 0, e.ActualWidth, e.ActualHeight));
 
+    private long _endedAt;
+    private Native.POINT _endedWith;
+
+    /// <summary>The second half of the double click that ended a session falls on the page, which is free at once. It was not meant for the device there.</summary>
+    internal bool StillSameClick => _endedAt != 0 && Stopwatch.GetElapsedTime(_endedAt).TotalMilliseconds < Native.GetDoubleClickTime()
+        && Native.GetCursorPos(out var p) && Math.Abs(p.X - _endedWith.X) <= 4 && Math.Abs(p.Y - _endedWith.Y) <= 4;
+
     private async void EndSession(SessionView view)
     {
         if (view != _session || view.Leaving) return;
+        _endedAt = Stopwatch.GetTimestamp();
+        Native.GetCursorPos(out _endedWith);
+        // The page takes over in the same moment: what still moves is only a picture on its way home, and nothing waits for it.
         view.Leaving = true;
+        view.IsHitTestVisible = false;
         view.EndSmall();
+        (var after, AfterSession) = (AfterSession, null);
+        if (after != null) AppWindow.Hide(); // the person closes the window: no way home to look at
         if (Chrome.FullScreen) Chrome.SetFullScreen(false);
         Chrome.Aspect = 0;
         Chrome.OnTop = false;
         Chrome.SetMinimum(880, 600);
         if (_beforeSession is { Maximized: false } p) AppWindow.MoveAndResize(new(p.X, p.Y, p.Width, p.Height));
+        if (Home.Visibility == Visibility.Collapsed) Light(Dimmed);
         Home.Visibility = Visibility.Visible;
         Home.UpdateLayout();
-        Sink(false);
+        Dim(false);
+        var origin = _origin;
+        Rect? back = origin is { IsLoaded: true, ActualWidth: > 0 } && _page == "devices" ? RectOf(origin) : null;
+        _session = null;
+        _origin = null;
+        Devices.NoteShown(view.Controller.Device?.Id);
         var closing = view.Controller.CloseAsync();
         _closing = closing;
-        Rect? back = _origin is { IsLoaded: true, ActualWidth: > 0 } && _page == "devices" ? RectOf(_origin) : null;
-        await view.Shrink(back);
-        SessionLayer.Children.Remove(view);
-        view.Release();
-        _spare = view;
-        if (_origin != null) Moves.Visual(_origin).Opacity = 1;
-        _session = null;
-        Devices.NoteShown();
-        _origin = null;
+        _land = () =>
+        {
+            _land = null;
+            SessionLayer.Children.Remove(view);
+            view.Release();
+            view.IsHitTestVisible = true;
+            _spare = view;
+            if (origin != null) Moves.Visual(origin).Opacity = 1;
+        };
+        var land = _land;
         SetTitleBar(TitleBar);
         PaintCaption();
         ShowLive();
-        _rail[_page].Focus(FocusState.Programmatic);
-        (var after, AfterSession) = (AfterSession, null);
-        after?.Invoke();
+        if (after != null) { land(); after(); }
+        else
+        {
+            var home = view.Shrink(back);
+            _rail[_page].Focus(FocusState.Programmatic);
+            await home;
+            if (_land == land) land();
+        }
         await closing;
     }
 
@@ -320,7 +381,8 @@ public sealed partial class MainWindow : Window
         SessionLayer.Children.Remove(view);
         _spare = view;
         _session = null;
-        Devices.NoteShown();
+        Light(1);
+        Devices.NoteShown(null);
         if (_origin != null) Moves.Visual(_origin).Opacity = 1;
         _origin = null;
         Chrome.Aspect = 0;

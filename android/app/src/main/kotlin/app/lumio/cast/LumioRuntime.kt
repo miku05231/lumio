@@ -92,6 +92,8 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
     fun start() {
         if (started) return
         started = true
+        // The first look at the codecs of a phone takes a while. Done here it does not hold up the first session.
+        Thread({ runCatching { CodecSupport.decodable } }, "lumio-codecs").start()
         try {
             val wifi = app.applicationContext.getSystemService(WifiManager::class.java)
             multicast = wifi?.createMulticastLock("lumio-discovery")?.apply {

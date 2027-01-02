@@ -1,5 +1,6 @@
 package app.lumio.cast.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -79,8 +80,9 @@ private fun FileRow(transfer: FileProgress, onCancel: () -> Unit) {
                 style = typo.bodySmall.copy(color = colors.inkSoft),
             )
             else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                val shown = animateFloatAsState(progress, LocalLumioMotion.current.follow(), label = "file-progress")
                 LinearProgressIndicator(
-                    progress = { progress }, modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)),
+                    progress = { shown.value }, modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)),
                     color = colors.teal, trackColor = colors.tealWash, drawStopIndicator = {},
                 )
                 Spacer(Modifier.width(10.dp))
@@ -198,7 +200,8 @@ fun FilesScreen(
                 EmptyHint(Icons.Rounded.FolderOpen, "还没有传输", "选择文件发送给附近设备；别人发给你的文件，会安全地出现在这里并保存到“下载/Lumio”。")
             } else {
                 transfers.forEachIndexed { index, t ->
-                    FileRow(t, onCancel = { onCancelTransfer(t.key) })
+                    // By file and not by place: a new one on top must not take over the bar of the one below.
+                    key(t.key) { FileRow(t, onCancel = { onCancelTransfer(t.key) }) }
                     if (index < transfers.lastIndex) HorizontalDivider(color = colors.line, thickness = 1.dp)
                 }
                 if (transfers.none { !it.finished && it.error == null }) {

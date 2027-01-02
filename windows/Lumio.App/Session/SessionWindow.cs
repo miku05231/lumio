@@ -1,3 +1,4 @@
+using Lumio.App.Motion;
 using Lumio.App.Services;
 using Lumio.App.Theme;
 using Lumio.Core;
@@ -59,8 +60,8 @@ public sealed partial class SessionWindow : Window
         var w = new SessionWindow(hub, controller, main, picture);
         Open_.Add(w);
         w.Activate();
-        if (controller.Session == null) controller.Start(w._view.MonitorSize());
         if (fullScreen) w._view.SetFullScreen(true);
+        if (controller.Session == null) Moves.AfterFrame(() => controller.BeginAsync(w._view.MonitorSize()).Watch("connect"));
         return w;
     }
 
@@ -76,7 +77,7 @@ public sealed partial class SessionWindow : Window
         _view.EndSmall();
         _view.Leaving = true;
         var closing = Controller.CloseAsync();
-        await _view.Shrink(null);
+        AppWindow.Hide(); // gone with the click; the session ends behind it
         _view.Release();
         Open_.Remove(this);
         Close();

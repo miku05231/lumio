@@ -4,10 +4,8 @@ import android.os.SystemClock
 import android.view.InputDevice
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -22,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,12 +33,12 @@ import androidx.compose.ui.window.Dialog
 import app.lumio.core.DeviceKind
 import app.lumio.core.PairingRequest
 import app.lumio.core.RemoteDevice
+import kotlinx.coroutines.delay
 
 /** A device: its lit screen, its name, its state. No card around it; the screen is the object. */
 @Composable
-private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, onWatch: (() -> Unit)?, sheet: Modifier, canWake: Boolean, waking: Boolean) {
+private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, onWatch: (() -> Unit)?, sheet: Modifier, canWake: Boolean, waking: Boolean, modifier: Modifier = Modifier) {
     val colors = LocalLumioColors.current
-    val motion = LocalLumioMotion.current
     val typo = MaterialTheme.typography
     val (statusText, statusColor) = when {
         waking && !device.online -> "正在唤醒…" to colors.teal
@@ -53,15 +50,15 @@ private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, 
         !device.trusted -> "在线，第一次连接要配对" to colors.teal
         else -> "在线" to colors.teal
     }
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) motion.pressScale else 1f, motion.press(), label = "screen-press")
+    val press = rememberPress()
     Column(
-        Modifier.fillMaxWidth()
-            .clickable(source, null, role = Role.Button, onClickLabel = if (device.online) "连接" else if (canWake) "唤醒并连接" else null, onClick = onClick)
+        modifier.fillMaxWidth()
+            .clickable(remember { MutableInteractionSource() }, null, role = Role.Button, onClickLabel = if (device.online) "连接" else if (canWake) "唤醒并连接" else null, onClick = onClick)
+            .pressInput(press)
             .semantics(mergeDescendants = true) {},
     ) {
-        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0.5f, 1f) }) {
+        // Pressed in on its foot; the name below stands still.
+        Box(Modifier.pressLayer(press, origin = TransformOrigin(0.5f, 1f))) {
             // A screen that has something to show may be larger than one that is still blank.
             val picture = ScreenStore.of(device.fingerprint)
             LitScreen(device.kind, picture, device.online, maxWidth, if (picture != null) 236.dp else 156.dp, sheet)
@@ -96,6 +93,8 @@ internal fun PairingDigits(code: String, color: Color, modifier: Modifier = Modi
     }
 }
 
+private const val DEAF_MS = 600L
+
 /** A host's question to its person: six digits to compare. Shown over every page, since somebody can ask at any time. */
 @Composable
 internal fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) -> Unit) {
@@ -103,7 +102,10 @@ internal fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) 
     val typo = MaterialTheme.typography
     // It may come in the middle of a game: only the two buttons answer, not a press that was meant for something else.
     val since = remember(request) { SystemClock.uptimeMillis() }
-    fun answer(yes: Boolean) { if (SystemClock.uptimeMillis() - since > 600) onAnswer(yes) }
+    fun answer(yes: Boolean) { if (SystemClock.uptimeMillis() - since > DEAF_MS) onAnswer(yes) }
+    // The buttons look the way they act.
+    var ready by remember(request) { mutableStateOf(false) }
+    LaunchedEffect(request) { delay(DEAF_MS); ready = true }
     Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
         FloatingSurface(shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.onPreviewKeyEvent { it.nativeKeyEvent.isFromSource(InputDevice.SOURCE_GAMEPAD) }.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -114,8 +116,8 @@ internal fun IncomingPairingDialog(request: PairingRequest, onAnswer: (Boolean) 
                 Text("两边的数字一样，才点允许。以后这台设备连接时不再询问。", style = typo.bodyMedium.copy(color = colors.inkSoft), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(24.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LumioButton("拒绝", { answer(false) }, Modifier.weight(1f), primary = false)
-                    LumioButton("允许", { answer(true) }, Modifier.weight(1f))
+                    LumioButton("拒绝", { answer(false) }, Modifier.weight(1f), primary = false, enabled = ready)
+                    LumioButton("允许", { answer(true) }, Modifier.weight(1f), enabled = ready)
                 }
             }
         }
@@ -141,6 +143,7 @@ fun DevicesScreen(
     sharedModifier: @Composable (RemoteDevice) -> Modifier = { Modifier },
 ) {
     val colors = LocalLumioColors.current
+    val motion = LocalLumioMotion.current
     val typo = MaterialTheme.typography
     val sorted = remember(devices, localDeviceId) {
         // This phone has its own page (投屏); here are only the others.
@@ -181,6 +184,7 @@ fun DevicesScreen(
             } else {
                 items(sorted, key = { it.id }) { device ->
                     DeviceItem(
+                        modifier = Modifier.animateItem(motion.fade(motion.inMs), motion.settleOffset(), motion.fade(motion.outMs)),
                         device = device,
                         maxWidth = itemWidth,
                         sheet = sharedModifier(device),

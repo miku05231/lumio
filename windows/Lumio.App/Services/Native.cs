@@ -53,6 +53,7 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool ClipCursor(in RECT r);
     [DllImport("user32.dll", EntryPoint = "ClipCursor")] public static extern bool UnclipCursor(nint zero);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] public static extern uint GetDoubleClickTime();
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(nint hwnd, int id, uint mods, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(nint hwnd, int id);

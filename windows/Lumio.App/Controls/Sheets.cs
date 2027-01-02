@@ -45,7 +45,6 @@ public sealed partial class CodeDigits : UserControl
                 AutomationProperties.SetAccessibilityView(t, AccessibilityView.Raw);
                 var cell = new Border { Width = _size * 0.72, Child = t, Margin = new Thickness(i == 3 ? Math.Round(_size * 0.4 / 4) * 4 : 0, 0, 0, 0) };
                 _row.Children.Add(cell);
-                Moves.Stagger(cell, i);
             }
         }
     }
@@ -93,7 +92,7 @@ public sealed partial class PairingSheet : UserControl
 
     public void Open()
     {
-        Moves.Enter(this, new Vector3(0, 36, 0));
+        Moves.Enter(this, new Vector3(0, 16, 0));
         Loaded += (_, _) => _allow.Focus(FocusState.Programmatic);
     }
 
@@ -107,7 +106,7 @@ public sealed partial class PairingSheet : UserControl
         if (_gone) return;
         _gone = true;
         _request.Answer.TrySetResult(false);
-        Moves.Exit(this, new Vector3(0, 20, 0), () => Gone?.Invoke());
+        Moves.Exit(this, new Vector3(0, 8, 0), () => Gone?.Invoke());
     }
 }
 
@@ -147,14 +146,14 @@ public sealed partial class NoticeBar : UserControl
         _run = n.Run;
         _action.Content = n.Action;
         _action.Visibility = n.Action == null ? Visibility.Collapsed : Visibility.Visible;
-        Moves.Enter(this, new Vector3(0, 20, 0));
+        Moves.Enter(this, new Vector3(0, 8, 0));
         FrameworkElementAutomationPeer.FromElement(_text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         _timer.Stop();
         _timer.Interval = TimeSpan.FromSeconds(n.Action != null || n.Text.Length > 24 ? 6.5 : 3.6);
         _timer.Start();
     }
 
-    private void Hide() { _timer.Stop(); Moves.Exit(this, new Vector3(0, 10, 0)); }
+    private void Hide() { _timer.Stop(); Moves.Exit(this, new Vector3(0, 4, 0)); }
 }
 
 /// <summary>Stays in the corner while someone uses this computer and the main window is not in view.</summary>

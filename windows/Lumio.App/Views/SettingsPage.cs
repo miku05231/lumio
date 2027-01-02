@@ -95,7 +95,7 @@ public sealed partial class SettingsPage : UserControl, IPage
     }
 
     public ScrollViewer Scroll => _scroll;
-    public void Shown() => Read();
+    public void Shown() => Moves.AfterFrame(Read); // asks Windows about shortcuts and drivers, which the page need not wait for
 
     private void Read()
     {

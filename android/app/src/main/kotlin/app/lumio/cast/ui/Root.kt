@@ -1,5 +1,8 @@
 package app.lumio.cast.ui
 
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -13,18 +16,15 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.animation.slideInVertically
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,19 +56,25 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -82,9 +88,8 @@ import app.lumio.cast.LumioRuntime
 import app.lumio.cast.service.CastService
 import app.lumio.cast.service.CastState
 import app.lumio.cast.service.NotificationHelper
-import app.lumio.core.StreamMode
 import app.lumio.core.ViewerRole
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 
 /** The four top-level destinations of the Android app. */
@@ -108,15 +113,12 @@ private fun wholeScreen(manager: MediaProjectionManager): Intent =
 @Composable
 fun LumioRoot(runtime: LumioRuntime) {
     val settings by runtime.settings.values.collectAsState()
-    val devices by runtime.node.devices.collectAsState()
     val pairing by runtime.node.pairing.collectAsState()
-    val host by runtime.node.host.collectAsState()
-    val transfers by runtime.node.transfers.collectAsState()
-    val pendingFiles by runtime.pendingSendFiles.collectAsState()
-    val fileNotice by runtime.fileNotice.collectAsState()
     val casting by CastState.activeFlow.collectAsState()
     val viewer = runtime.viewer
     var tab by rememberSaveable { mutableStateOf(AppTab.DEVICES) }
+    // Outside of the change between list and session, so that the list is where it was when the session is over.
+    val pages = rememberSaveableStateHolder()
     var backProgress by remember { mutableFloatStateOf(0f) }
     var accessibilityEnabled by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -205,10 +207,9 @@ fun LumioRoot(runtime: LumioRuntime) {
     }
 
     // An incoming "watch my screen" request from a trusted peer asks for fresh MediaProjection consent.
-    val waking by runtime.waking.collectAsState()
     val pendingCaster = runtime.pendingCastRequest.collectAsState().value
 
-    LumioTheme(choice = settings.theme, reduceMotion = settings.reduceMotion) {
+    LumioTheme(choice = settings.theme, reduceMotion = settings.reduceMotion, haptics = settings.haptics) {
         val colors = LocalLumioColors.current
         val motion = LocalLumioMotion.current
         val view = LocalView.current
@@ -254,64 +255,56 @@ fun LumioRoot(runtime: LumioRuntime) {
                 val sharedScope = this
                 AnimatedContent(
                     targetState = viewer,
-                    transitionSpec = {
-                        fadeIn(tween(motion.fadeInMs, easing = motion.ease)) togetherWith fadeOut(tween(motion.fadeOutMs, easing = motion.ease))
-                    },
+                    // Both fill the window, so there is no size to animate.
+                    transitionSpec = { ContentTransform(motion.appear(), motion.vanish(), sizeTransform = null) },
                     label = "device-to-session",
                 ) { controller ->
                     val animatedScope = this
-                    if (controller != null) {
-                        val shared = with(sharedScope) {
+                    // The screen of a device in the list and the session in it are the same object. Without motion one just fades into the other.
+                    val shared: @Composable (String) -> Modifier = { fingerprint ->
+                        if (motion.reduceMotion) Modifier else with(sharedScope) {
                             Modifier.sharedBounds(
-                                rememberSharedContentState("device-" + controller.device.fingerprint),
+                                rememberSharedContentState("device-$fingerprint"),
                                 animatedScope,
+                                enter = motion.appear(motion.boundsMs),
+                                exit = motion.vanish(motion.boundsMs),
                                 boundsTransform = { _, _ -> motion.morph() },
                                 resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop),
                                 clipInOverlayDuringTransition = OverlayClip(ScreenShape),
                             )
                         }
-                        SessionScreen(
-                            controller = controller,
-                            onExit = { runtime.endViewer() },
-                            modifier = shared.fillMaxSize(),
-                            inPip = runtime.inPip,
-                        )
-                    } else {
-                        val sharedModifier: @Composable (app.lumio.core.RemoteDevice) -> Modifier = { device ->
-                            with(sharedScope) {
-                                Modifier.sharedBounds(
-                                    rememberSharedContentState("device-" + device.fingerprint),
-                                    animatedScope,
-                                    boundsTransform = { _, _ -> motion.morph() },
-                                    resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(ContentScale.Crop),
-                                    clipInOverlayDuringTransition = OverlayClip(ScreenShape),
-                                )
-                            }
+                    }
+                    if (controller != null) {
+                        // The list below is only a picture from the first frame on: what the growing screen does not cover yet takes no touch either.
+                        Box(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+                            SessionScreen(
+                                controller = controller,
+                                // On its way home it must not end the session that was begun after it.
+                                onExit = { if (runtime.viewer === controller) runtime.endViewer() },
+                                modifier = shared(controller.device.fingerprint).fillMaxSize(),
+                                inPip = runtime.inPip,
+                                leaving = runtime.viewer !== controller,
+                            )
                         }
+                    } else {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f).fillMaxWidth().statusBarsPadding()) {
-                                AnimatedContent(
-                                    targetState = tab,
-                                    transitionSpec = {
-                                        (fadeIn(tween(motion.fadeInMs, 60, motion.ease)) + slideInVertically(motion.settle()) { if (motion.reduceMotion) 0 else it / 40 }) togetherWith
-                                            fadeOut(tween(motion.fadeOutMs, easing = motion.ease))
-                                    },
-                                    label = "pages",
-                                ) { page -> when (page) {
+                                PageStack(tab, pages, { backProgress }) { page, shown -> when (page) {
                                     AppTab.DEVICES -> DevicesScreen(
-                                        devices = devices,
+                                        devices = runtime.node.devices.whileShown(shown),
                                         localDeviceId = runtime.node.identity.deviceId,
                                         discovering = runtime.node.discovering,
                                         onRefresh = { try { runtime.node.refresh() } catch (_: Exception) {} },
                                         onConnect = { if (it.online) runtime.connect(it) else runtime.wakeAndConnect(it) },
                                         canWake = runtime::canWake,
-                                        waking = waking,
+                                        waking = runtime.waking.whileShown(shown),
                                         onWatch = { runtime.connect(it, ViewerRole.WATCH) },
-                                        modifier = Modifier.fillMaxSize().alpha(1f - backProgress * 0.12f),
-                                        sharedModifier = sharedModifier,
+                                        modifier = Modifier.fillMaxSize(),
+                                        // On a page that is not in front there is no screen that a session could grow out of.
+                                        sharedModifier = { if (shown) shared(it.fingerprint) else Modifier },
                                     )
                                     AppTab.CAST -> CastScreen(
-                                        host = host,
+                                        host = runtime.node.host.whileShown(shown),
                                         casting = casting,
                                         settings = settings,
                                         accessibilityEnabled = accessibilityEnabled,
@@ -322,13 +315,13 @@ fun LumioRoot(runtime: LumioRuntime) {
                                         onOpenAccessibility = ::openAccessibilitySettings,
                                         modifier = Modifier.fillMaxSize(),
                                         onOpenSettings = { tab = AppTab.SETTINGS },
-                                        fullControl = app.lumio.cast.shell.ShellControl.available.collectAsState().value,
+                                        fullControl = app.lumio.cast.shell.ShellControl.available.whileShown(shown),
                                     )
                                     AppTab.FILES -> FilesScreen(
-                                        transfers = transfers,
-                                        pendingFiles = pendingFiles,
-                                        devices = devices,
-                                        notice = fileNotice,
+                                        transfers = runtime.node.transfers.whileShown(shown),
+                                        pendingFiles = runtime.pendingSendFiles.whileShown(shown),
+                                        devices = runtime.node.devices.whileShown(shown),
+                                        notice = runtime.fileNotice.whileShown(shown),
                                         allowFiles = settings.allowFiles,
                                         onPickFiles = { try { picker.launch(arrayOf("*/*")) } catch (e: Exception) { runtime.fileNotice.value = e.message ?: "无法打开文件选择器" } },
                                         onSendTo = { device -> runtime.sendQueued(device) },
@@ -344,7 +337,7 @@ fun LumioRoot(runtime: LumioRuntime) {
                                         onChange = { next -> runtime.settings.update { next } },
                                         onOpenAccessibility = ::openAccessibilitySettings,
                                         modifier = Modifier.fillMaxSize(),
-                                        update = runtime.updater.state.collectAsState().value,
+                                        update = runtime.updater.state.whileShown(shown),
                                         onUpdate = runtime.updater::next,
                                     )
                                 } }
@@ -356,8 +349,8 @@ fun LumioRoot(runtime: LumioRuntime) {
             }
         }
 
-        // Predictive back for tabs: the device page is the root; other tabs slide back with the
-        // system gesture and only commit on a completed gesture. Sessions handle back separately.
+        // Predictive back for tabs: the device page is the root and shows through the page in front
+        // during the gesture; only a completed one commits. Sessions handle back separately.
         if (viewer == null) {
             PredictiveBackHandler(enabled = tab != AppTab.DEVICES) { events ->
                 var completed = false
@@ -384,6 +377,69 @@ fun LumioRoot(runtime: LumioRuntime) {
                         else -> runtime.endViewer()
                     }
                 }
+            }
+        }
+    }
+}
+
+/** What a page shows. One that nobody sees keeps its last values, so what changes ten times a second costs nothing there. */
+@Composable
+private fun <T> StateFlow<T>.whileShown(shown: Boolean): T {
+    val last = remember(this, shown) { mutableStateOf(value) }
+    LaunchedEffect(last) { if (shown) collect { last.value = it } }
+    return last.value
+}
+
+/** False on a page that stays composed while another one is shown. Its dialogs are windows of their own and would lie over the other page. */
+internal val LocalPageInFront = compositionLocalOf { true }
+
+/**
+ * The pages lie on top of each other. A visited one stays composed but is neither measured nor placed, so the next visit costs nothing and finds
+ * everything as it was. The old page is gone in the frame of the touch; the new one is there in the same frame and clears up within a few more.
+ * Two pages that shine through each other would only be restless.
+ * [back] is how far the system gesture has pulled the page in front away from the device page, 0 to 1.
+ */
+@Composable
+internal fun PageStack(current: AppTab, saved: SaveableStateHolder, back: () -> Float = { 0f }, page: @Composable (AppTab, shown: Boolean) -> Unit) {
+    val motion = LocalLumioMotion.current
+    val paper = LocalLumioColors.current.bg
+    // In the order of the visits; the last one is in front and the one before it lies below.
+    val visited = remember { ArrayList<AppTab>() }
+    val turn = remember(current) {
+        val first = visited.isEmpty()
+        visited.remove(current)
+        visited.add(current)
+        Animatable(if (first) 1f else 0f)
+    }
+    val focus = LocalFocusManager.current
+    val focused = remember { booleanArrayOf(false) }
+    LaunchedEffect(turn) {
+        // A field on the page that went would keep the keyboard open.
+        if (focused[0]) focus.clearFocus()
+        turn.animateTo(1f, motion.fade(motion.inMs))
+    }
+    val pulled by remember { derivedStateOf { back() > 0f } }
+    if (pulled && AppTab.DEVICES !in visited) visited.add(0, AppTab.DEVICES)
+    Layout(modifier = Modifier.onFocusChanged { focused[0] = it.hasFocus }, content = {
+        for (tab in AppTab.entries) if (tab in visited) key(tab) {
+            saved.SaveableStateProvider(tab) {
+                // Opaque for the eye and for the finger: the handler in front is empty and keeps touches from the page below. A finger that already
+                // lay on a page when it went would still press what is under it, so a page that is away takes everything for itself.
+                val front = tab == current
+                Box(Modifier.layoutId(tab).fillMaxSize().background(paper).pointerInput(front) {
+                    if (!front) awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
+                }) { CompositionLocalProvider(LocalPageInFront provides front) { page(tab, front || pulled && tab == AppTab.DEVICES) } }
+            }
+        }
+    }) { measurables, constraints ->
+        fun lay(tab: AppTab?) = measurables.firstOrNull { it.layoutId == tab }?.measure(constraints)
+        val below = if (pulled) lay(AppTab.DEVICES.takeIf { it != current }) else null
+        val front = lay(current)
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            below?.place(0, 0)
+            front?.placeWithLayer(0, 0, zIndex = 1f) {
+                alpha = if (pulled) 1f - motion.pageFrom * back() else motion.pageFrom + (1f - motion.pageFrom) * turn.value
+                translationY = if (motion.reduceMotion) 0f else motion.pageTravel.toPx() * (1f - turn.value)
             }
         }
     }

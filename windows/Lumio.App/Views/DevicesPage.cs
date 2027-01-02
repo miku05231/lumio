@@ -77,7 +77,7 @@ public sealed partial class DevicesPage : UserControl, IPage
     // Latest-screen previews are expensive to decode and upload. Only refresh them once the
     // devices page is actually on screen and has been resting for a moment, coalescing bursts.
     private readonly DispatcherTimer _pictures = new() { Interval = TimeSpan.FromMilliseconds(2400) };
-    private string? _pendingPicture;
+    private string? _pendingPicture, _cameHome;
     private bool _appeared;
 
     public DevicesPage(Hub hub, MainWindow window)
@@ -87,7 +87,7 @@ public sealed partial class DevicesPage : UserControl, IPage
         _addressGo = Ui.Button("PrimaryButton", "连接", () => ConnectAddress(StreamMode.Mirror));
         _addressExtend = Ui.Button("PlainButton", "作为扩展屏", () => ConnectAddress(StreamMode.Extend));
         AutomationProperties.SetName(_search, "搜索设备，或输入 IP 地址直接连接");
-        _search.TextChanged += (_, _) => Filter();
+        _search.TextChanged += (_, _) => Filter(true);
         _search.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Enter && _addressRow.Visibility == Visibility.Visible) { e.Handled = true; ConnectAddress(StreamMode.Mirror); }
@@ -147,7 +147,9 @@ public sealed partial class DevicesPage : UserControl, IPage
         hub.SessionsChanged += () => { foreach (var c in _byId.Values) c.Refresh(); };
         hub.Screens.Changed += id => hub.Ui(() =>
         {
-            if (!_byId.ContainsKey(id)) return;
+            if (!_byId.TryGetValue(id, out var card)) return;
+            // The picture that has just flown home belongs on its screen now, not in a few seconds.
+            if (id == _cameHome) { _cameHome = null; card.LoadPicture(); return; }
             _pendingPicture = id;
             if (_window.Page == "devices" && _window.Session == null && _window.OnScreen) ArmPictures();
         });
@@ -166,10 +168,10 @@ public sealed partial class DevicesPage : UserControl, IPage
     public ThisComputer Me => _me;
     public TextBox SearchBox => _search;
     public void FocusSearch() { _search.Focus(FocusState.Keyboard); _search.SelectAll(); }
-    public void Shown() { Search(); UpdateThumbnail(); if (_pendingPicture != null) ArmPictures(); }
+    public void Shown() => Moves.AfterFrame(() => { Search(); UpdateThumbnail(); if (_pendingPicture != null) ArmPictures(); });
 
-    /// <summary>Called when the devices page becomes visible again (for example after a session).</summary>
-    public void NoteShown() { if (_pendingPicture != null) ArmPictures(); }
+    /// <summary>Called when the devices page becomes visible again after a session with the given device.</summary>
+    public void NoteShown(string? id) { _cameHome = id; UpdateThumbnail(); if (_pendingPicture != null) ArmPictures(); }
 
     private void ArmPictures() { _pictures.Stop(); _pictures.Start(); }
 
@@ -219,7 +221,7 @@ public sealed partial class DevicesPage : UserControl, IPage
         Filter();
     }
 
-    private void Filter()
+    private void Filter(bool typing = false)
     {
         string q = _search.Text.Trim();
         bool address = LocalNet.LooksLikeAddress(q);
@@ -234,9 +236,10 @@ public sealed partial class DevicesPage : UserControl, IPage
             bool fresh = at < 0;
             if (!fresh) _cards.Children.RemoveAt(at);
             _cards.Children.Insert(i, wanted[i]);
-            if (fresh) Moves.Stagger(wanted[i], _appeared ? 0 : i);
-            Moves.GlideOnLayout(wanted[i]);
+            // What is known at the start simply stands there. Only a device that turns up later shows that it is new.
+            if (fresh && _appeared && !typing) Moves.Enter(wanted[i], new Vector3(0, 6, 0));
         }
+        foreach (var c in wanted) Moves.GlideOnLayout(c, _appeared && !typing);
         while (_cards.Children.Count > wanted.Count) _cards.Children.RemoveAt(_cards.Children.Count - 1);
         if (wanted.Count > 0) _appeared = true;
 
@@ -483,7 +486,8 @@ public sealed partial class DeviceCard : UserControl
 
     public void Show(RemoteDevice d)
     {
-        bool same = d == Device && _name.Text != "";
+        // An online device is seen again every few seconds; that alone changes nothing on its card.
+        bool same = (d.Online && Device.Online ? d with { LastSeen = Device.LastSeen } : d) == Device && _name.Text != "";
         Device = d;
         if (!same) { if (d.Online) _waking = false; Refresh(); }
     }
@@ -504,14 +508,20 @@ public sealed partial class DeviceCard : UserControl
         Reveal();
     }
 
+    private object? _built;
+
     private void BuildActions()
     {
+        // A new button under a finger that is already down would lose the click.
+        var wanted = (Device.Online, Device.Kind, Device.Trusted, Device.Mac != null, Device.Name);
+        if (wanted.Equals(_built)) return;
+        _built = wanted;
         _actions.Children.Clear();
         Button Small(string style, string text, Action run)
         {
             var b = Ui.Button(style, text, run, $"{text} {Device.Name}");
             b.Height = 32;
-        b.Padding = new Thickness(12, 0, 12, 0);
+            b.Padding = new Thickness(12, 0, 12, 0);
             return b;
         }
         Button Icon(string glyph, string name, Action run) { var b = Ui.IconButton(glyph, name, run, 15); b.Width = 32; b.Height = 32; return b; }
@@ -558,7 +568,7 @@ public sealed partial class DeviceCard : UserControl
 
     private MenuFlyout Menu()
     {
-        var m = new MenuFlyout();
+        var m = new MenuFlyout { AreOpenCloseAnimationsEnabled = false };
         void Item(string text, string glyph, Action run, bool enabled = true)
         {
             var i = new MenuFlyoutItem { Text = text, Icon = Ui.Icon(glyph), IsEnabled = enabled };
@@ -583,12 +593,14 @@ public sealed partial class DeviceCard : UserControl
 
     public void Open(StreamMode mode)
     {
+        if (_window.StillSameClick) return;
         if (!Device.AcceptsSessions && Device.Online && !Asks) { _hub.Say($"{Device.Name}没有允许连接，请在它上面打开开关", NoticeKind.Warning); return; }
         _window.Connect(Device.Id, mode, Screen);
     }
 
     private void Wake()
     {
+        if (_window.StillSameClick) return;
         if (Device.Mac == null) { _hub.Say($"{Device.Name}不在线，也不支持远程唤醒", NoticeKind.Warning); return; }
         _waking = true;
         Refresh();

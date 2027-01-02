@@ -115,9 +115,7 @@
           <Grid x:Name="Root" Background="Transparent">
             <Border x:Name="Fill" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
-            <Border x:Name="Over" Background="{ThemeResource HoverBrush}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0">
-              <Border.OpacityTransition><ScalarTransition Duration="0:0:0.14" /></Border.OpacityTransition>
-            </Border>
+            <Border x:Name="Over" Background="{ThemeResource HoverBrush}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
             <ContentPresenter x:Name="Content" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
                               Foreground="{TemplateBinding Foreground}" Padding="{TemplateBinding Padding}"
                               HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
@@ -231,6 +229,7 @@
     <Setter Property="Width" Value="44" /><Setter Property="Height" Value="26" /><Setter Property="MinWidth" Value="0" />
     <Setter Property="UseSystemFocusVisuals" Value="True" /><Setter Property="FocusVisualMargin" Value="-3" />
     <Setter Property="FocusVisualSecondaryThickness" Value="0" /><Setter Property="CornerRadius" Value="13" />
+    <Setter Property="m:Press.On" Value="True" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="c:Switch">
@@ -244,7 +243,9 @@
             </Border>
             <VisualStateManager.VisualStateGroups>
               <VisualStateGroup x:Name="CommonStates">
-                <VisualState x:Name="Normal" /><VisualState x:Name="PointerOver" /><VisualState x:Name="Pressed" />
+                <VisualState x:Name="Normal" />
+                <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Off.BorderBrush" Value="{ThemeResource InkFaintBrush}" /></VisualState.Setters></VisualState>
+                <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Off.BorderBrush" Value="{ThemeResource InkSoftBrush}" /></VisualState.Setters></VisualState>
                 <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.42" /></VisualState.Setters></VisualState>
                 <VisualState x:Name="Checked" /><VisualState x:Name="CheckedPointerOver" /><VisualState x:Name="CheckedPressed" />
                 <VisualState x:Name="CheckedDisabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.42" /></VisualState.Setters></VisualState>
@@ -268,14 +269,14 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="RadioButton">
-          <Grid x:Name="Root" Background="Transparent">
+          <Grid x:Name="Root" Background="Transparent" CornerRadius="{TemplateBinding CornerRadius}">
             <ContentPresenter x:Name="Text" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
                               Padding="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
             <VisualStateManager.VisualStateGroups>
               <VisualStateGroup x:Name="CommonStates">
                 <VisualState x:Name="Normal" />
-                <VisualState x:Name="PointerOver" />
-                <VisualState x:Name="Pressed" />
+                <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Root.Background" Value="{ThemeResource SegmentOverBrush}" /></VisualState.Setters></VisualState>
+                <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Root.Background" Value="{ThemeResource SegmentOverBrush}" /></VisualState.Setters></VisualState>
                 <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.42" /></VisualState.Setters></VisualState>
               </VisualStateGroup>
               <VisualStateGroup x:Name="CheckStates">

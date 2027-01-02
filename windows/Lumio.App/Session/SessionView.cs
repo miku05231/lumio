@@ -61,8 +61,13 @@ public sealed partial class SessionView : UserControl
     private readonly Dictionary<ushort, ushort> _down = [], _held = [];
     private readonly HashSet<ushort> _passed = [];
     private double _aspect;
-    private bool _firstFrame, _released, _fitted, _restarting;
+    private bool _firstFrame, _released, _fitted, _restarting, _growing, _guessed;
+    /// <summary>Counts the ways in and out. The notice that one has ended may come when the next one is already under way.</summary>
+    private int _way;
     private string _cardKey = "";
+    /// <summary>The waiting card on screen. New words go into it, so that nothing blinks and the radar goes on.</summary>
+    private (StackPanel Card, TextBlock Title, TextBlock Note)? _wait;
+    private readonly DispatcherTimer _cardTimer = new();
     private byte[]? _shownPicture;
     private PointerMode _pointer = PointerMode.Absolute;
 
@@ -128,6 +133,7 @@ public sealed partial class SessionView : UserControl
         _surface.GotFocus += (_, _) => UpdateCapture();
         _surface.LostFocus += (_, _) => UpdateCapture();
         _hintTimer.Tick += OnHintTick;
+        _cardTimer.Tick += OnCardTick;
         _stage.AllowDrop = true;
         _stage.DragOver += OnDragOver;
         _stage.DragLeave += (_, _) => Moves.Exit(_drop, Vector3.Zero);
@@ -185,7 +191,7 @@ public sealed partial class SessionView : UserControl
         void Go(string property, Vector2 value)
         {
             var a = g.Compositor.CreateSpringVector2Animation();
-            (a.FinalValue, a.DampingRatio, a.Period, a.StopBehavior) = (value, Moves.MorphDamping, Moves.MorphPeriod, AnimationStopBehavior.LeaveCurrentValue);
+            (a.FinalValue, a.DampingRatio, a.Period, a.StopBehavior) = (value, Moves.Damping, Moves.MorphPeriod, AnimationStopBehavior.LeaveCurrentValue);
             g.StartAnimation(property, a);
         }
         Go("Offset", new((float)to.X, (float)to.Y));
@@ -219,19 +225,21 @@ public sealed partial class SessionView : UserControl
         var reset = Moves.Movable(_picture);
         reset.Scale = Vector3.One;
         reset.Properties.InsertVector3("Translation", Vector3.Zero);
-        if (picture != null) { _still.Source = picture; _aspect = aspect ?? 0; _idle.Visibility = _idleFrom.Visibility = Visibility.Collapsed; }
+        _growing = true;
+        int way = ++_way;
+        _still.Source = picture;
+        _idle.Visibility = _idleFrom.Visibility = picture == null ? Visibility.Visible : Visibility.Collapsed;
+        if (picture != null) _aspect = aspect ?? 0;
         else
         {
+            Moves.Visual(_idleFrom).Opacity = 1;
             // The card may be light while the session is dark: its colour fades away during the growth.
             _idleFrom.Background = new SolidColorBrush(Look.Color("ScreenIdle", _hub.Settings.Theme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => Application.Current.RequestedTheme == ApplicationTheme.Light ? ElementTheme.Light : ElementTheme.Dark }));
-            Moves.Fade(_idleFrom, 0, TimeSpan.FromMilliseconds(260));
+            Moves.Fade(_idleFrom, 0);
         }
         var strip = Moves.Visual(_strip);
         strip.Opacity = 0;
-        Moves.Fade(strip, 1, null, TimeSpan.FromMilliseconds(160));
-        Moves.Visual(_card).Opacity = 0;
-        // Its words need the whole width, so it waits until the screen has nearly arrived.
-        Moves.Fade(_card, 1, TimeSpan.FromMilliseconds(240), TimeSpan.FromMilliseconds(from == null ? 60 : 280));
+        Moves.Fade(strip, 1); // it says at once whose screen this is and that it connects
         // A composition batch outlives its completion notice on some Windows versions; never capture this view in it.
         var keep = new WeakReference<SessionView>(this);
         if (from is not { } r || Moves.Reduced)
@@ -241,9 +249,13 @@ public sealed partial class SessionView : UserControl
             var b = all.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
             Moves.Fade(all, 1);
             b.End();
-            b.Completed += (_, _) => { if (keep.TryGetTarget(out var self)) self.Grown?.Invoke(); };
+            b.Completed += (_, _) => { if (keep.TryGetTarget(out var self) && self._way == way) self.Arrived(); };
             return;
         }
+        // A session without a screen to go home to has faded away as a whole.
+        var whole = Moves.Visual(_body);
+        whole.StopAnimation("Opacity");
+        whole.Opacity = 1;
         var clip = ShapeClip();
         var pic = Moves.Movable(_picture);
         var (k, move) = Onto(r);
@@ -255,7 +267,17 @@ public sealed partial class SessionView : UserControl
         Moves.Morph(pic, "Translation", Vector3.Zero);
         MorphClip(clip, new Rect(0, 0, ActualWidth, ActualHeight), 0);
         batch.End();
-        batch.Completed += (_, _) => { if (keep.TryGetTarget(out var self) && !self.Leaving) { Moves.Visual(self._body).Clip = null; self.Grown?.Invoke(); } };
+        batch.Completed += (_, _) => { if (keep.TryGetTarget(out var self) && self._way == way) { Moves.Visual(self._body).Clip = null; self.Arrived(); } };
+    }
+
+    private void Arrived()
+    {
+        if (!_growing) return;
+        _growing = false;
+        Grown?.Invoke();
+        // The stored picture tells the shape before the first new one comes, so the window need not change under it.
+        if (_shape.W == 0 && (_still.Source as WriteableBitmap) is { PixelWidth: > 0, PixelHeight: > 0 } last) { _shape = (last.PixelWidth, last.PixelHeight); _guessed = true; }
+        FitLater();
     }
 
     /// <summary>The way back into the device screen.</summary>
@@ -263,9 +285,12 @@ public sealed partial class SessionView : UserControl
     {
         var done = new TaskCompletionSource();
         StopCapture();
+        _growing = false;
+        _way++;
+        _cardTimer.Stop();
         _dock.HideAtOnce();
         _stats.Visibility = Visibility.Collapsed;
-        Moves.Fade(_card, 0);
+        ClearCard();
         Moves.Fade(_veil, 0);
         Moves.Fade(_strip, 0);
         UpdateLayout();
@@ -300,7 +325,7 @@ public sealed partial class SessionView : UserControl
         _firstFrame = false;
         StopCapture();
         _surface.Target = null;
-        if (_bound == null) { _restarting = true; ShowStill(); return; }
+        if (_bound == null) { ShowStill(); return; }
         _bound.FirstFrame += OnFirstFrame;
         _bound.VideoSizeChanged += OnVideoSize;
         _surface.Show(_bound);
@@ -322,7 +347,7 @@ public sealed partial class SessionView : UserControl
         _firstFrame = true;
         Moves.Fade(_surface, 1);
         if (_bound != null) Follow(_bound.VideoWidth, _bound.VideoHeight);
-        if (!Leaving) { _surface.Focus(FocusState.Programmatic); if (!_restarting) _dock.Peek(); }
+        if (!Leaving) _surface.Focus(FocusState.Programmatic);
         _restarting = false;
         Refresh();
         if (Controller.IsPhone && Controller.Device?.Id is { } id && _hub.Store.Value.FullControl.Contains(id)) EnableFullControlAsync(true).Watch("full control");
@@ -358,7 +383,8 @@ public sealed partial class SessionView : UserControl
     {
         if (w <= 0 || h <= 0 || _released || Leaving) return;
         double a = w / (double)h;
-        bool changed = Math.Abs(a - _aspect) > 0.01;
+        bool changed = _guessed || Math.Abs(a - _aspect) > 0.01; // a guess from the stored picture is off by a line or two
+        _guessed = false;
         _aspect = a;
         _shape = (w, h);
         if (changed) _fitted = false;
@@ -369,14 +395,13 @@ public sealed partial class SessionView : UserControl
     /// <summary>Fits the window as soon as it can be done: not while it is small, maximised or in full screen.</summary>
     private void FitLater()
     {
-        if (_released || Leaving || _fitted || _fitting || _shape.W <= 0 || Small || _chrome.FullScreen || _chrome.Maximized) return;
+        if (_released || Leaving || _growing || _fitted || _fitting || _shape.W <= 0 || Small || _chrome.FullScreen || _chrome.Maximized) return;
         _fitting = true;
-        // The growing motion must have ended, a resize in the middle would show as a jump.
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, async () =>
+        // While the screen still grows a new size would show as a jump; then this is called again when it has arrived.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            await Task.Delay(Moves.MorphTotal + TimeSpan.FromMilliseconds(80));
             _fitting = false;
-            if (!_released && !Leaving && !Small) _fitted = KeepSize || _chrome.FitPicture(_shape.W, _shape.H);
+            if (!_released && !Leaving && !_growing && !Small) _fitted = KeepSize || _chrome.FitPicture(_shape.W, _shape.H);
         });
     }
 
@@ -500,28 +525,65 @@ public sealed partial class SessionView : UserControl
         UpdateCapture();
         if (key == _cardKey) return;
         _cardKey = key;
-        _card.Children.Clear();
-        Moves.Fade(_veil, key == "" ? 0 : 1);
+        _cardTimer.Stop();
         if (phase == SessionPhase.Ended) _dock.HideAtOnce();
-        if (key == "") return;
-        var content = phase switch
+        if (key == "") { ClearCard(); Moves.Fade(_veil, 0); return; }
+        // Most connections stand after 0.4 s, before anybody could have read a card. Over the last picture it comes only when it takes longer,
+        // and later still when the person has just changed the picture of a running session.
+        bool connecting = phase is not (SessionPhase.Pairing or SessionPhase.Ended or SessionPhase.Reconnecting);
+        if (connecting && _card.Children.Count == 0 && _still.Source != null)
         {
-            SessionPhase.Pairing => PairCard(c.Session?.PairingCode ?? ""),
-            SessionPhase.Ended => EndCard(c.EndReason),
-            SessionPhase.Reconnecting => WaitCard("正在重新连接", c.Session?.Waiting ?? $"{c.Name}没有回应，画面停在最后一刻。"),
-            _ => WaitCard($"正在连接{c.Name}", c.Session?.Waiting ?? (c.Mode == StreamMode.Extend ? "对方会多出一块屏幕，显示在这里。" : null)),
-        };
-        _card.Children.Add(content);
-        Moves.Enter(content, new Vector3(0, 10, 0));
+            _cardTimer.Interval = TimeSpan.FromMilliseconds(_restarting ? 900 : 600);
+            _cardTimer.Start();
+            return;
+        }
+        ShowCard();
+    }
+
+    private void OnCardTick(object? sender, object e) { _cardTimer.Stop(); if (!_released && !Leaving && _cardKey != "") ShowCard(); }
+
+    private void ClearCard()
+    {
+        _wait = null;
+        foreach (var old in _card.Children.OfType<FrameworkElement>().ToList()) Moves.Exit(old, Vector3.Zero, () => _card.Children.Remove(old));
+    }
+
+    private void ShowCard()
+    {
+        var c = Controller;
+        var phase = c.Phase;
+        if (phase is not (SessionPhase.Pairing or SessionPhase.Ended))
+        {
+            var (title, note) = phase == SessionPhase.Reconnecting ? ("正在重新连接", c.Session?.Waiting ?? $"{c.Name}没有回应，画面停在最后一刻。")
+                : ($"正在连接{c.Name}", c.Session?.Waiting ?? (c.Mode == StreamMode.Extend ? "对方会多出一块屏幕，显示在这里。" : ""));
+            if (_wait is { } there)
+            {
+                (there.Title.Text, there.Note.Text) = (title, note);
+                there.Note.Visibility = note == "" ? Visibility.Collapsed : Visibility.Visible;
+                return;
+            }
+            ClearCard();
+            _card.Children.Add(WaitCard(title, note));
+        }
+        else
+        {
+            ClearCard();
+            _card.Children.Add(phase == SessionPhase.Pairing ? PairCard(c.Session?.PairingCode ?? "") : EndCard(c.EndReason));
+        }
+        var content = (FrameworkElement)_card.Children[^1];
+        Moves.Fade(_veil, 1);
+        Moves.Enter(content, new Vector3(0, 8, 0));
         if (phase == SessionPhase.Ended) content.Loaded += (_, _) => FocusManager.FindFirstFocusableElement(content)?.As<Control>().Focus(FocusState.Programmatic);
     }
 
     private static TextBlock Centered(TextBlock t) { t.TextAlignment = TextAlignment.Center; t.HorizontalAlignment = HorizontalAlignment.Center; t.TextWrapping = TextWrapping.Wrap; return t; }
 
-    private StackPanel WaitCard(string title, string? note)
+    private StackPanel WaitCard(string title, string note)
     {
-        var p = Ui.Column(8, new Radar(56, 2) { Active = true, Margin = new Thickness(0, 0, 0, 16), HorizontalAlignment = HorizontalAlignment.Center }, Centered(Ui.Text(title, "Text20")));
-        if (note != null) p.Children.Add(Centered(Ui.Text(note, "Text13Soft")));
+        var (head, more) = (Centered(Ui.Text(title, "Text20")), Centered(Ui.Text(note, "Text13Soft")));
+        more.Visibility = note == "" ? Visibility.Collapsed : Visibility.Visible;
+        var p = Ui.Column(8, new Radar(56, 2) { Active = true, Margin = new Thickness(0, 0, 0, 16), HorizontalAlignment = HorizontalAlignment.Center }, head, more);
+        _wait = (p, head, more);
         var stop = Ui.Button("PlainButton", "取消", RequestClose);
         stop.HorizontalAlignment = HorizontalAlignment.Center;
         stop.Margin = new Thickness(0, 16, 0, 0);
@@ -579,12 +641,12 @@ public sealed partial class SessionView : UserControl
         if (action == null) _hint.Child = t;
         else
         {
-            var b = Ui.Button("GhostButton", action, () => { _hintTimer.Stop(); Moves.Exit(_hint, new Vector3(0, 10, 0)); run?.Invoke(); });
+            var b = Ui.Button("GhostButton", action, () => { _hintTimer.Stop(); Moves.Exit(_hint, new Vector3(0, 4, 0)); run?.Invoke(); });
             b.Height = 28;
             b.Margin = new Thickness(0, -4, -8, -4);
             _hint.Child = Ui.Row(12, t, b);
         }
-        Moves.Enter(_hint, new Vector3(0, 14, 0));
+        Moves.Enter(_hint, new Vector3(0, 8, 0));
         FrameworkElementAutomationPeer.FromElement(t)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         _hintTimer.Stop();
         _hintTimer.Interval = TimeSpan.FromSeconds(action == null ? 4 : 7);
@@ -992,7 +1054,7 @@ public sealed partial class SessionView : UserControl
     private void OnHintTick(object? sender, object e)
     {
         _hintTimer.Stop();
-        Moves.Exit(_hint, new Vector3(0, 10, 0));
+        Moves.Exit(_hint, new Vector3(0, 4, 0));
     }
 
     public void Release()
@@ -1002,6 +1064,8 @@ public sealed partial class SessionView : UserControl
         _released = true;
         _hintTimer.Stop();
         _hintTimer.Tick -= OnHintTick;
+        _cardTimer.Stop();
+        _cardTimer.Tick -= OnCardTick;
         _dock.Release();
         _hotkeys?.Dispose();
         _hotkeys = null;
@@ -1029,6 +1093,16 @@ public sealed partial class SessionView : UserControl
         _released = false;
         _firstFrame = false;
         _restarting = false;
+        _growing = _guessed = false;
+        Leaving = false;
+        _still.Source = null;
+        _shownPicture = null;
+        _aspect = 0;
+        _wait = null;
+        _card.Children.Clear();
+        var veil = Moves.Visual(_veil);
+        veil.StopAnimation("Opacity");
+        veil.Opacity = 0;
         Small = false;
         _fitted = false; // the window went back to its own size after the last session
         _shape = default;
@@ -1039,9 +1113,11 @@ public sealed partial class SessionView : UserControl
         _cardKey = "\0";
         _hintTimer.Tick -= OnHintTick;
         _hintTimer.Tick += OnHintTick;
+        _cardTimer.Tick -= OnCardTick;
+        _cardTimer.Tick += OnCardTick;
         _hint.Visibility = Visibility.Collapsed;
         _drop.Visibility = Visibility.Collapsed;
-        _stats.Visibility = _hub.Settings.ShowStats ? Visibility.Visible : Visibility.Collapsed;
+        if (_hub.Settings.ShowStats) Moves.Stand(_stats); else Moves.Gone(_stats);
         _stats.HasSample = false;
         _bossed = false;
         _advisor = new();

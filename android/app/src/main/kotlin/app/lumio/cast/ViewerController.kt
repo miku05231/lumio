@@ -72,7 +72,7 @@ class ViewerController(
     request: StreamRequest,
     private val onProblem: (String) -> Unit,
 ) : SessionUi {
-    val decoder: VideoDecoder = VideoDecoder({}, { codec -> notice = "这台手机无法解码 ${codec.label}" })
+    val decoder: VideoDecoder = VideoDecoder({ pictureShown = it }, { codec -> notice = "这台手机无法解码 ${codec.label}" })
     private val sound = SoundGate(try { AudioPlayer(app) } catch (e: Exception) { null }, request.audio)
     val session: ViewerSession
     override val stateFlow: kotlinx.coroutines.flow.StateFlow<ViewerState> get() = session.state
@@ -82,7 +82,7 @@ class ViewerController(
         attachedSurface = surface
         // While the activity is paused the decoder stays released. The surface callback from
         // becoming visible again, or pausePlayback()'s explicit resume, re-attaches it.
-        if (surface == null || paused) decoder.setSurface(null) else decoder.setSurface(surface)
+        if (surface == null || paused || closed) decoder.setSurface(null) else decoder.setSurface(surface)
     }
     val state: ViewerState get() = session.state.value
     val fingerprint: String get() = device.fingerprint
@@ -107,6 +107,8 @@ class ViewerController(
     private var lastClip = System.currentTimeMillis()
 
     // Local view state
+    override var pictureShown by mutableStateOf(false)
+        private set
     override var viewport by mutableStateOf(Viewport(fill = settings.values.value.fill))
     override var touchMode by mutableStateOf(prefs.mode)
         private set
@@ -718,6 +720,15 @@ class ViewerController(
     override fun statsLine(s: SessionStats): String =
         "${s.fps.toInt()} fps · ${"%.1f".format(s.mbps)} Mbps · ${s.totalMs.toInt()} ms"
 
+    /**
+     * Ends the session. To stop a decoder can take longer than a few frames, and the main thread has the way home to draw, so that part has a thread
+     * of its own. It is safe there:
+     * - From [closed] on no surface is handed to the decoder and no input is sent, and [scope] can take no lock any more.
+     * - The decoder forgets its codec in the same locked step that frees it. This thread, the session's thread at its end and surfaceDestroyed may come
+     *   in any order: the first one frees it, the others find nothing.
+     * - surfaceDestroyed still ends in decoder.setSurface(null), which waits for that lock. The surface goes only after the codec has let go of it.
+     * - A session that begins at once has a decoder, a player and a surface of its own.
+     */
     fun dispose() {
         if (closed) return
         stopMacro()
@@ -725,11 +736,13 @@ class ViewerController(
         ticker?.cancel()
         try { engine.cancel() } catch (_: Exception) {}
         try { session.close() } catch (_: Exception) {}
-        streamLocks.release()
         try { clips?.removePrimaryClipChangedListener(clipListener) } catch (_: Exception) {}
-        try { sound.stop() } catch (_: Exception) {}
-        try { decoder.release() } catch (_: Exception) {}
         try { vibrator?.cancel() } catch (_: Exception) {}
         scope.cancel()
+        Thread({
+            streamLocks.release()
+            try { sound.stop() } catch (_: Exception) {}
+            try { decoder.release() } catch (_: Exception) {}
+        }, "lumio-viewer-end").start()
     }
 }

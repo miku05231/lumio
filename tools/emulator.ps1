@@ -1,11 +1,11 @@
 ﻿# Tests the phone app in an Android emulator, so that nobody has to lend a phone.
 #   . tools\emulator.ps1            only the helpers
-#   tools\emulator.ps1 test         starts the emulator when needed, installs the newest release build, runs every check (about 3 minutes)
-#   tools\emulator.ps1 test -Only pad,pair,text
+#   tools\emulator.ps1 test         starts the emulator when needed, installs the newest release build, runs every check (about 4 minutes)
+#   tools\emulator.ps1 test -Only pad,pair,text,session
 #   tools\emulator.ps1 stop         switches the emulator off
 # It has no window and takes neither mouse nor keyboard. No other Lumio may listen on this computer meanwhile.
 # The other side is Lumio.Link: as a host it only counts input, it never injects any.
-param([string]$Do = '', [string[]]$Only = @('pad', 'pair', 'text'))
+param([string]$Do = '', [string[]]$Only = @('pad', 'pair', 'text', 'session'))
 
 $EMU = if ($env:LUMIO_EMULATOR) { $env:LUMIO_EMULATOR } else { 'E:\AndroidEmulator' }
 $SERIAL = 'emulator-5580'
@@ -54,12 +54,24 @@ function Tap([string]$name, [int]$wait = 8) {
 }
 function Shot([string]$n) { $null = Sh 'screencap -p /data/local/tmp/s.png'; $null = A pull /data/local/tmp/s.png "$SHOTS\$n.png"; "$SHOTS\$n.png" }
 
+# How many colours the middle of the screen has, where an upright phone shows a wide picture. An empty stage has a handful: the black and the pointer.
+# Everything else here only knows that frames arrive; whether anybody can see them, only the pixels tell.
+function Colours([string]$png) {
+  Add-Type -AssemblyName System.Drawing
+  $b = [System.Drawing.Bitmap]::new($png); $seen = [System.Collections.Generic.HashSet[int]]::new()
+  try {
+    $tall = $b.Width * 9 / 16; $top = ($b.Height - $tall) / 2
+    foreach ($i in 0..59) { foreach ($j in 1..32) { $null = $seen.Add($b.GetPixel([int]($b.Width * (0.2 + 0.79 * $i / 60)), [int]($top + $tall * $j / 34)).ToArgb()) } }
+  } finally { $b.Dispose() }
+  $seen.Count
+}
+
 # The computer hosts. The emulator sits behind its own small network and hears no broadcasts, so the host tells it directly;
 # there the host seems to be 10.0.2.2, the emulator's name for this computer.
 function Start-Host([int]$seconds = 120) {
   $script:HOSTLOG = "$SHOTS\host.txt"
   $null = A emu redir del udp:57830; $null = A emu redir add udp:57830:47830
-  $script:LINKP = Start-Process $LINK "host --allow 127.0.0.1 --seconds $seconds --name Test-PC --tell 127.0.0.1:57830" -PassThru -WindowStyle Hidden -RedirectStandardOutput $HOSTLOG
+  $script:LINKP = Start-Process $LINK "host --allow 127.0.0.1 --seconds $seconds --name Test-PC --tell 127.0.0.1:57830 --motion" -PassThru -WindowStyle Hidden -RedirectStandardOutput $HOSTLOG
 }
 function HostLines([int]$skip = 0) { @(Get-Content $HOSTLOG -Encoding utf8 | Select-Object -Skip $skip) }
 
@@ -147,6 +159,45 @@ function Test-Text {
     $got = (Dump | Where-Object { $_.Class -eq 'EditText' -and $_.Focused } | Select-Object -First 1).Text
     if ($got -eq '你好，流光 Lumio✓第二次') { "ok   text: $got" } else { "FAIL text: [$got], $(Shot 'text'), $((ViewLines | Select-String 'does|phase|notice') -join ' | ')" }
   } finally { Stop-Link; $null = Sh 'am force-stop com.google.android.contacts' }
+}
+
+# The phone watches: end a session and open the next one with the same computer at once, again and again. Each must show a picture,
+# none may be refused as busy, and a tap beside the control sheet closes it without reaching the computer.
+function Test-Session {
+  Restart-App; Start-Host 120
+  try {
+    $null = Sh 'am start -n app.lumio.cast/.MainActivity'; Start-Sleep 5
+    $pc = Dump | Where-Object { $_.Text -like '*Test-PC*' } | Select-Object -Last 1
+    if (-not $pc) { return 'FAIL session: the computer is not listed' }
+    $rounds = 5
+    for ($i = 1; $i -le $rounds; $i++) {
+      $n = (HostLines).Count
+      $null = Sh "input tap $([int]$pc.X) $([int]$pc.Y)"; Start-Sleep -Milliseconds 2500
+      $seen = @(Seen)
+      if ($seen -match '断开连接|正在|连不上|已断开') { "FAIL session ${i}: $($seen[0..5] -join ' ')"; $null = Shot "session-$i"; return }
+      if (-not (@(HostLines $n) -match 'sent (?!0\.0)')) { "FAIL session ${i}: the computer sends nothing"; return }
+      if ($i -eq 1) {
+        $colours = Colours (Shot 'session-picture')
+        "$(if ($colours -ge 20) { 'ok  ' } else { 'FAIL' }) session: the picture can be seen ($colours colours in the middle)"
+        $r = Tap '流光标志'; Start-Sleep -Milliseconds 600; $n = (HostLines).Count
+        $open = [bool]((Seen) -match '断开连接'); $null = Sh 'input tap 540 500'; Start-Sleep -Milliseconds 500
+        $shut = -not ((Seen) -match '断开连接'); $sent = @(HostLines $n | Select-String 'input touch|input button').Count
+        "$(if ($open -and $shut -and $sent -eq 0) { 'ok  ' } else { 'FAIL' }) session: a tap on the picture closes the sheet (open $open, closed $shut, sent to the computer $sent)"
+      }
+      $r = Tap '流光标志'; Start-Sleep -Milliseconds 400; $stop = Dump | Where-Object Text -eq '断开连接' | Select-Object -First 1
+      if (-not $stop) { "FAIL session ${i}: no way to end it"; return }
+      # The next tap on the device follows within a tenth of a second.
+      $null = Sh "input tap $([int]$stop.X) $([int]$stop.Y); sleep 0.1$(if ($i -lt $rounds) { "; input tap $([int]$pc.X) $([int]$pc.Y); sleep 2.5" })"
+      if ($i -lt $rounds) {
+        $seen = @(Seen); $r = Tap '流光标志' 3
+        if ($r -match 'NOT FOUND') { "FAIL session ${i}: the next one at once does not open: $($seen[0..6] -join ' ')"; $null = Shot "session-again-$i"; return }
+        Start-Sleep -Milliseconds 400; $null = Tap '断开连接' 3; Start-Sleep -Milliseconds 900
+      }
+    }
+    "ok   session: $(2 * $rounds - 1) sessions one after the other, the next one a tenth of a second after the last"
+    $dead = @(A logcat -d -b crash | Select-String 'app.lumio.cast').Count
+    "$(if ($dead) { 'FAIL' } else { 'ok  ' }) session: $dead crashes"
+  } finally { Stop-Link }
 }
 
 $Only = $Only -split ','

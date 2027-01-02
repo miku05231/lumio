@@ -44,9 +44,10 @@ internal sealed partial class Checks
         try
         {
             if (all || modes.Contains("palette")) Palette();
-            if (all || modes.Contains("flow")) { await AdviceAsync(); await FlowAsync(); }
+            if (all || modes.Contains("flow")) { await AdviceAsync(); await QuickAsync(); await FlowAsync(); }
             if (all || modes.Any(m => m == "perf" || m.StartsWith("perf-", StringComparison.Ordinal))) await PerfAsync();
             if (all || modes.Contains("audit")) await AuditAsync();
+            if (modes.Contains("quick")) await QuickAsync();
             if (modes.Contains("memprobe")) await MemProbeAsync();
             if (modes.Contains("startup")) await StartupCheckAsync();
             if (modes.Contains("real") || modes.Any(m => m.StartsWith("real-", StringComparison.Ordinal))) await RealAsync(what);

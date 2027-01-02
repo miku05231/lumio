@@ -47,11 +47,14 @@ internal class PreviewSessionUi(
 ) : SessionUi {
     override val preferences: AppSettings = AppSettings(deviceName = "我的 Pixel 9", theme = if (dark) ThemeChoice.DARK else ThemeChoice.LIGHT, allowControl = true)
     override val stateFlow = MutableStateFlow(initialState)
+    override var pictureShown: Boolean by mutableStateOf(initialState.hasPicture)
+    /** What fingers on the picture would have sent to the other device. */
+    val sent = ArrayList<String>()
     override val engine: TouchEngine = TouchEngine(2f, object : TouchOutput {
-        override fun touch(slot: Int, phase: TouchPhase, x: Float, y: Float, pressure: Float) = Unit
-        override fun pointerTo(x: Float, y: Float) = Unit
-        override fun pointerBy(dx: Float, dy: Float) = Unit
-        override fun button(button: Int, down: Boolean) = Unit
+        override fun touch(slot: Int, phase: TouchPhase, x: Float, y: Float, pressure: Float) { sent += "touch $phase" }
+        override fun pointerTo(x: Float, y: Float) { sent += "to" }
+        override fun pointerBy(dx: Float, dy: Float) { sent += "by" }
+        override fun button(button: Int, down: Boolean) { sent += "button $button $down" }
         override fun wheel(vertical: Int, horizontal: Int) = Unit
         override fun transform(factor: Float, focusX: Float, focusY: Float, dx: Float, dy: Float) {
             viewport = viewport.transformed(factor, focusX, focusY, dx, dy)
@@ -59,23 +62,23 @@ internal class PreviewSessionUi(
         override fun toggleKeyboard() = Unit
         override fun tick() = Unit
     })
-    override var viewport: Viewport = Viewport(viewWidth = size.first, viewHeight = size.second, videoWidth = 1920, videoHeight = 1080)
+    override var viewport: Viewport by mutableStateOf(Viewport(viewWidth = size.first, viewHeight = size.second, videoWidth = 1920, videoHeight = 1080))
     override val touchMode: TouchMode = TouchMode.TRACKPAD
-    override var zoomOnly: Boolean = false
-    override var padLayout: OverlayLayout = OverlayLayout.gamepad
-    override var keyLayout: OverlayLayout = OverlayLayout.keys
-    override var padVisible: Boolean = false
-    override var keysVisible: Boolean = false
-    override var padEditing: Boolean = false
-    override var keysEditing: Boolean = false
-    override var editingPadId: Int? = null
-    override var editingKeyId: Int? = null
-    override var keyboardOpen: Boolean = false
-    override var sheetOpen: Boolean = false
-    override var qualityOpen: Boolean = false
-    override var layoutPanelOpen: Boolean = false
-    override var mouseCaptured: Boolean = false
-    override var notice: String? = null
+    override var zoomOnly: Boolean by mutableStateOf(false)
+    override var padLayout: OverlayLayout by mutableStateOf(OverlayLayout.gamepad)
+    override var keyLayout: OverlayLayout by mutableStateOf(OverlayLayout.keys)
+    override var padVisible: Boolean by mutableStateOf(false)
+    override var keysVisible: Boolean by mutableStateOf(false)
+    override var padEditing: Boolean by mutableStateOf(false)
+    override var keysEditing: Boolean by mutableStateOf(false)
+    override var editingPadId: Int? by mutableStateOf(null)
+    override var editingKeyId: Int? by mutableStateOf(null)
+    override var keyboardOpen: Boolean by mutableStateOf(false)
+    override var sheetOpen: Boolean by mutableStateOf(false)
+    override var qualityOpen: Boolean by mutableStateOf(false)
+    override var layoutPanelOpen: Boolean by mutableStateOf(false)
+    override var mouseCaptured: Boolean by mutableStateOf(false)
+    override var notice: String? by mutableStateOf(null)
     override val cursorVisible: Boolean = false
     override val cursorBitmap: ImageBitmap? = null
     override val cursorHotX: Int = 0
@@ -85,7 +88,7 @@ internal class PreviewSessionUi(
     /** What the controls have sent last. */
     var pad: PadState = PadState()
     override val pointerV: Float = 0.5f
-    override var showStats: Boolean = false
+    override var showStats: Boolean by mutableStateOf(false)
     override val smooth: Boolean = dark
     override val audioOn: Boolean = true
     override var bitrateNow: Int = 0

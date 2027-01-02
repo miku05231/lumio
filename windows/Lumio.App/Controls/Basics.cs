@@ -200,10 +200,10 @@ public sealed class SlideMark
             _edges.InsertScalar("B", b);
             return;
         }
-        var quick = TimeSpan.FromMilliseconds(40);
-        var slow = TimeSpan.FromMilliseconds(70);
-        Moves.SpringTo(_edges, "A", a, 0.9f, forward ? slow : quick);
-        Moves.SpringTo(_edges, "B", b, 0.9f, forward ? quick : slow);
+        var quick = TimeSpan.FromMilliseconds(16);
+        var slow = Moves.SettlePeriod;
+        Moves.SpringTo(_edges, "A", a, forward ? slow : quick);
+        Moves.SpringTo(_edges, "B", b, forward ? quick : slow);
     }
 }
 
@@ -291,6 +291,7 @@ public sealed partial class RollingText : UserControl
     private readonly StackPanel _row = new() { Orientation = Orientation.Horizontal };
     private readonly string _style;
     private string _text = "";
+    private long _changed;
 
     public RollingText(string style)
     {
@@ -308,6 +309,10 @@ public sealed partial class RollingText : UserControl
             if (value == _text) return;
             string old = _text;
             _text = value;
+            // A number that keeps changing, such as a percentage or the volume under the finger, has to stand still to be read.
+            long now = Environment.TickCount64;
+            bool roll = now - _changed > 400 && IsLoaded;
+            _changed = now;
             AutomationProperties.SetName(this, value);
             // Characters are matched from the right, so 9 -> 10 only adds a column on the left.
             while (_row.Children.Count > value.Length) _row.Children.RemoveAt(0);
@@ -315,29 +320,24 @@ public sealed partial class RollingText : UserControl
             for (int i = 0; i < value.Length; i++)
             {
                 int j = i - value.Length + old.Length;
-                char now = value[i], was = j >= 0 ? old[j] : '\0';
+                char next = value[i], was = j >= 0 ? old[j] : '\0';
                 var cell = (Grid)_row.Children[i];
-                if (now == was && cell.Children.Count > 0) continue;
-                Change(cell, now, was);
+                if (next == was && cell.Children.Count > 0) continue;
+                Change(cell, next, was, roll);
             }
         }
     }
 
-    private void Change(Grid cell, char now, char was)
+    private void Change(Grid cell, char now, char was, bool roll)
     {
         // A normal space at the end of a text block has no width, so words would run together.
         var next = Ui.Text(now == ' ' ? "\u00A0" : now.ToString(), _style);
         next.TextTrimming = TextTrimming.None;
         cell.MinWidth = now == ' ' ? 4 : 0; // white space alone measures as nothing
         Typography.SetNumeralAlignment(next, FontNumeralAlignment.Tabular);
-        while (cell.Children.Count > 1) cell.Children.RemoveAt(0);
-        var old = cell.Children.Count == 1 ? (TextBlock)cell.Children[0] : null;
+        cell.Children.Clear();
         cell.Children.Add(next);
-        if (old == null || was == '\0' || !IsLoaded) { if (old != null) cell.Children.Remove(old); return; }
-        float way = char.IsDigit(now) && char.IsDigit(was) && now < was ? -9 : 9;
-        Moves.Enter(next, new Vector3(0, way, 0));
-        old.HorizontalAlignment = HorizontalAlignment.Center;
-        Moves.Exit(old, new Vector3(0, -way, 0), () => cell.Children.Remove(old));
+        if (roll && was != '\0') Moves.Enter(next, new Vector3(0, char.IsDigit(now) && char.IsDigit(was) && now < was ? -6 : 6, 0));
     }
 }
 

@@ -31,6 +31,7 @@
       <SolidColorBrush x:Key="AmberTextBrush" Color="#8A5600" />
       <SolidColorBrush x:Key="AmberWashBrush" Color="#1FA96A00" />
       <SolidColorBrush x:Key="HoverBrush" Color="#0F10201F" />
+      <SolidColorBrush x:Key="SegmentOverBrush" Color="#0F10201F" />
       <SolidColorBrush x:Key="PressBrush" Color="#1A10201F" />
       <SolidColorBrush x:Key="TrackBrush" Color="#2910201F" />
       <SolidColorBrush x:Key="KnobBrush" Color="#FFFFFF" />
@@ -136,7 +137,8 @@
       <SolidColorBrush x:Key="AmberTextBrush" Color="#F2B84B" />
       <SolidColorBrush x:Key="AmberWashBrush" Color="#24F2B84B" />
       <SolidColorBrush x:Key="HoverBrush" Color="#14E9F3F2" />
-      <SolidColorBrush x:Key="PressBrush" Color="#0AE9F3F2" />
+      <SolidColorBrush x:Key="SegmentOverBrush" Color="#14E9F3F2" />
+      <SolidColorBrush x:Key="PressBrush" Color="#26E9F3F2" />
       <SolidColorBrush x:Key="TrackBrush" Color="#2EE9F3F2" />
       <SolidColorBrush x:Key="KnobBrush" Color="#E9F3F2" />
       <SolidColorBrush x:Key="KnobOnBrush" Color="#04211F" />
@@ -234,6 +236,7 @@
       <SolidColorBrush x:Key="AmberTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
       <SolidColorBrush x:Key="AmberWashBrush" Color="{ThemeResource SystemColorWindowColor}" />
       <SolidColorBrush x:Key="HoverBrush" Color="{ThemeResource SystemColorWindowColor}" />
+      <!-- lies over the tile of the choice, which must stay visible --><SolidColorBrush x:Key="SegmentOverBrush" Color="Transparent" />
       <SolidColorBrush x:Key="PressBrush" Color="{ThemeResource SystemColorWindowColor}" />
       <SolidColorBrush x:Key="TrackBrush" Color="{ThemeResource SystemColorWindowColor}" />
       <SolidColorBrush x:Key="KnobBrush" Color="{ThemeResource SystemColorWindowTextColor}" />

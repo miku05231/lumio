@@ -21,10 +21,9 @@ public sealed partial class FilesPage : UserControl, IPage
     private readonly MainWindow _window;
     private readonly WrapRow _targets = new();
     private readonly TextBlock _targetHint = Ui.Text("", "Text13Soft", TextWrapping.Wrap);
-    private readonly StackPanel _list = new();
+    private readonly Group _running = new("正在传输"), _finished = new("记录");
     private readonly StackPanel _empty;
     private readonly Button _clear;
-    private readonly Dictionary<Transfer, TransferRow> _rows = [];
 
     public FilesPage(Hub hub, MainWindow window)
     {
@@ -51,7 +50,7 @@ public sealed partial class FilesPage : UserControl, IPage
         Content = new ScrollViewer
         {
             HorizontalScrollMode = ScrollMode.Disabled,
-            Content = new StackPanel { Padding = new Thickness(28, 12, 36, 36), Children = { head, send, _empty, _list } },
+            Content = new StackPanel { Padding = new Thickness(28, 12, 36, 36), Children = { head, send, _empty, _running, _finished } },
         };
         hub.Transfers.CollectionChanged += OnTransfers;
         hub.DevicesChanged += ShowTargets;
@@ -59,7 +58,7 @@ public sealed partial class FilesPage : UserControl, IPage
         Rebuild();
     }
 
-    public void Shown() => ShowTargets();
+    public void Shown() { ShowTargets(); _finished.Retell(); }
 
     private readonly TextBlock _folderHint = Ui.Text("", "Text13Soft", TextWrapping.Wrap);
 
@@ -67,47 +66,77 @@ public sealed partial class FilesPage : UserControl, IPage
     {
         _folderHint.Text = $"收到的文件放在 {_hub.DownloadFolder}，可以在设置里换地方。";
         var ready = _hub.Node.Devices.Where(d => d is { Online: true, Trusted: true }).ToList();
-        _targets.Children.Clear();
-        foreach (var d in ready) _targets.Children.Add(new TargetTile(_hub, _window, d));
+        // Devices report again and again; the tiles change only when one of them does.
+        var wanted = ready.Select(d => (d.Id, d.Name, d.Kind)).ToList();
+        if (!wanted.SequenceEqual(_tiles))
+        {
+            _tiles = wanted;
+            _targets.Children.Clear();
+            foreach (var d in ready) _targets.Children.Add(new TargetTile(_hub, _window, d.Id, d.Name, d.Kind));
+        }
         _targetHint.Text = ready.Count == 0 ? "现在没有可以接收的设备。对方要在线，并且和这台电脑配对过。" : "把文件拖到一台设备上，或点一下设备来挑选文件。";
         _targets.Visibility = ready.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
+
+    private List<(string Id, string Name, DeviceKind Kind)> _tiles = [];
 
     private void OnTransfers(object? sender, NotifyCollectionChangedEventArgs e) => Rebuild();
 
     private void Rebuild()
     {
-        // Rows are built fresh for each grouping. Reparenting a live row made WinUI refuse the add
-        // ("element already has a parent") on the second transfer; a new row per rebuild keeps the
-        // visual tree simple and every subscription belongs to exactly one row.
-        foreach (var old in _rows.Values) old.Detach();
-        _rows.Clear();
-        _list.Children.Clear();
-        var live = _hub.Transfers.Where(t => t.Live).ToList();
-        void Group(string name, IReadOnlyList<Transfer> items)
+        _running.Show(_hub, _hub.Transfers.Where(t => t.Live).ToList(), Rebuild);
+        _finished.Show(_hub, _hub.Transfers.Where(t => !t.Live).ToList(), Rebuild);
+        _empty.Visibility = _hub.Transfers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _clear.Visibility = _hub.Transfers.Any(t => !t.Live) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>A heading and its rows. Rows stay as long as their transfer stays in the group, so that a file that is done moves
+    /// nothing but itself, and no button is replaced under the pointer.</summary>
+    private sealed partial class Group : StackPanel
+    {
+        private readonly StackPanel _box = new();
+        private readonly List<(Transfer Of, TransferRow Row, StackPanel Cell)> _rows = [];
+        private bool _filled;
+
+        public Group(string name)
         {
-            if (items.Count == 0) return;
             var title = Ui.Text(name, "Text20");
             title.Margin = new Thickness(0, 28, 0, 8);
             AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
-            _list.Children.Add(title);
-            var box = new StackPanel();
-            int index = 0;
-            foreach (var t in items)
-            {
-                if (box.Children.Count > 0) box.Children.Add(new Border { Style = Look.Style("Hairline"), Margin = new Thickness(68, 0, 20, 0) });
-                var row = new TransferRow(_hub, t);
-                row.Regroup += Rebuild;
-                _rows[t] = row;
-                box.Children.Add(row);
-                Moves.Stagger(row, index++);
-            }
-            _list.Children.Add(new Border { Style = Look.Style("Panel"), Child = box });
+            Children.Add(title);
+            Children.Add(new Border { Style = Look.Style("Panel"), Child = _box });
+            Visibility = Visibility.Collapsed;
         }
-        Group("正在传输", live);
-        Group("记录", _hub.Transfers.Except(live).ToList());
-        _empty.Visibility = _hub.Transfers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        _clear.Visibility = _hub.Transfers.Any(t => !t.Live) ? Visibility.Visible : Visibility.Collapsed;
+
+        public void Show(Hub hub, IReadOnlyList<Transfer> items, Action regroup)
+        {
+            for (int i = _rows.Count - 1; i >= 0; i--) if (!items.Contains(_rows[i].Of)) Remove(i);
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (i < _rows.Count && _rows[i].Of == items[i]) { _rows[i].Row.Retell(); continue; }
+                int at = _rows.FindIndex(r => r.Of == items[i]);
+                if (at >= 0) Remove(at); // another order, which the hub never makes by itself
+                // A row belongs to one place for its whole life: WinUI refuses to take a live one into another parent.
+                var row = new TransferRow(hub, items[i]);
+                row.Regroup += regroup;
+                var cell = new StackPanel { Children = { new Border { Style = Look.Style("Hairline"), Margin = new Thickness(68, 0, 20, 0) }, row } };
+                _rows.Insert(i, (items[i], row, cell));
+                _box.Children.Insert(i, cell);
+                if (_filled && at < 0) Moves.Enter(row, new Vector3(0, 6, 0));
+            }
+            for (int i = 0; i < _rows.Count; i++) _rows[i].Cell.Children[0].Visibility = i == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            _filled = true;
+        }
+
+        public void Retell() { foreach (var r in _rows.ToList()) r.Row.Retell(); }
+
+        private void Remove(int i)
+        {
+            _rows[i].Row.Detach();
+            _box.Children.Remove(_rows[i].Cell);
+            _rows.RemoveAt(i);
+        }
     }
 }
 
@@ -137,25 +166,25 @@ public sealed partial class WrapRow : Panel
 /// <summary>A device as a place to drop files on.</summary>
 public sealed partial class TargetTile : UserControl
 {
-    public TargetTile(Hub hub, MainWindow window, RemoteDevice d)
+    public TargetTile(Hub hub, MainWindow window, string id, string called, DeviceKind kind)
     {
         IsTabStop = false;
-        var icon = Ui.Icon(Ui.KindGlyph(d.Kind), 18);
-        var name = Ui.Text(d.Name, "Text13Strong");
+        var icon = Ui.Icon(Ui.KindGlyph(kind), 18);
+        var name = Ui.Text(called, "Text13Strong");
         name.VerticalAlignment = VerticalAlignment.Center;
         name.MaxWidth = 200;
         var b = Ui.Button("TileButton", Ui.Row(8, icon, name), () => hub.Do("打不开文件选择", async () =>
         {
             var files = await Pick.FilesAsync(window.Chrome.Hwnd);
-            if (files.Count > 0) hub.Send(d, files);
-        }), "选择文件发送给 " + d.Name);
+            if (files.Count > 0) Send(files);
+        }), "选择文件发送给 " + called);
         b.Padding = new Thickness(16, 0, 16, 0);
         b.AllowDrop = true;
         b.DragOver += (_, e) =>
         {
             if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
             e.AcceptedOperation = DataPackageOperation.Copy;
-            e.DragUIOverride.Caption = "发送到" + d.Name;
+            e.DragUIOverride.Caption = "发送到" + called;
             b.Style = Look.Style("TileButtonOn");
         };
         b.DragLeave += (_, _) => b.Style = Look.Style("TileButton");
@@ -163,11 +192,17 @@ public sealed partial class TargetTile : UserControl
         {
             b.Style = Look.Style("TileButton");
             var hold = e.GetDeferral();
-            try { hub.Send(d, (await e.DataView.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p != "").ToList()); }
+            try { Send((await e.DataView.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p != "").ToList()); }
             catch (Exception x) { Log.Error("drop", x); hub.Say("读不到拖入的文件", NoticeKind.Warning); }
             finally { hold.Complete(); }
         };
         Content = b;
+
+        // The device may have got another address since the tile was made.
+        void Send(IReadOnlyList<string> files)
+        {
+            if (hub.Device(id) is { } d) hub.Send(d, files); else hub.Say($"{called}不在线", NoticeKind.Warning);
+        }
     }
 }
 
@@ -234,6 +269,9 @@ public sealed partial class TransferRow : UserControl
     }
 
     public void Detach() => _t.Changed -= Show;
+
+    /// <summary>"Just now" does not stay true for a row that stays.</summary>
+    public void Retell() => Show();
 
     private void Show()
     {

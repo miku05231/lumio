@@ -1,8 +1,8 @@
 package app.lumio.cast.ui
 
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,11 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import app.lumio.cast.UpdateState
 import app.lumio.cast.AppSettings
 import app.lumio.cast.ThemeChoice
@@ -27,11 +27,11 @@ import app.lumio.core.PROTOCOL_VERSION
 import app.lumio.core.VideoCodec
 
 @Composable
-private fun <T> ChoiceDialog(title: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, onDismiss: () -> Unit) {
+private fun <T> ChoiceDialog(open: Boolean, title: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, onDismiss: () -> Unit) {
     val colors = LocalLumioColors.current
     val typo = MaterialTheme.typography
-    Dialog(onDismissRequest = onDismiss) {
-        FloatingSurface(shape = RoundedCornerShape(14.dp)) {
+    LumioDialog(open, onDismiss) {
+        FloatingSurface(Modifier.widthIn(max = 360.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(top = 20.dp, bottom = 12.dp)) {
                 Text(title, style = typo.headlineMedium.copy(color = colors.ink), modifier = Modifier.padding(horizontal = 22.dp))
                 Spacer(Modifier.height(8.dp))
@@ -39,7 +39,7 @@ private fun <T> ChoiceDialog(title: String, options: List<Pair<T, String>>, sele
                     options.forEach { (value, label) ->
                         val checked = value == selected
                         Row(
-                            Modifier.fillMaxWidth().clickable { onSelect(value) }.padding(horizontal = 22.dp, vertical = 14.dp),
+                            Modifier.fillMaxWidth().pressable(RectangleShape) { onSelect(value) }.padding(horizontal = 22.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(label, style = typo.bodyLarge.copy(color = if (checked) colors.teal else colors.ink, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal), modifier = Modifier.weight(1f))
@@ -60,11 +60,11 @@ private fun <T> ChoiceSettingRow(title: String, subtitle: String?, value: T, opt
     val typo = MaterialTheme.typography
     var open by remember { mutableStateOf(false) }
     val label = options.firstOrNull { it.first == value }?.second ?: ""
-    if (open) {
-        ChoiceDialog(title, options, value, onSelect = { open = false; onSelect(it) }, onDismiss = { open = false })
-    }
+    val front = LocalPageInFront.current
+    LaunchedEffect(front) { if (!front) open = false }
+    ChoiceDialog(open && front, title, options, value, onSelect = { open = false; onSelect(it) }, onDismiss = { open = false })
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 11.dp),
+        Modifier.fillMaxWidth().pressable(RoundedCornerShape(8.dp)) { open = true }.padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -164,7 +164,7 @@ fun SettingsScreen(
                     CardDivider()
                     SettingSwitchRow(
                         title = "减少动态效果",
-                        description = "关闭弹簧、位移动画和滚动数字，所有过渡变成 120 毫秒的淡入淡出。",
+                        description = "关闭位移、缩放和滚动数字，只留下很短的淡入淡出。",
                         checked = settings.reduceMotion, onChange = { onChange(settings.copy(reduceMotion = it)) },
                     )
                     CardDivider()

@@ -122,8 +122,17 @@ public sealed class SessionController
         return new StreamRequest(Mode, DisplayId, w, h, s.Fps, s.BitrateKbps, codecs, !Muted);
     }
 
+    /// <summary>The first start. An earlier session with this device may still be saying goodbye, as the page is free from the moment it ends;
+    /// the other side would take a second one of this computer for somebody else and call itself busy.</summary>
+    public async Task BeginAsync(FrameworkSize screen)
+    {
+        await _hub.Parted(Known ?? Target);
+        Start(screen);
+    }
+
     public void Start(FrameworkSize screen)
     {
+        if (_closed) return; // called off before it began
         int mine = ++_generation;
         OwnError = null;
         Stats = null;
@@ -302,10 +311,18 @@ public sealed class SessionController
         for (int i = keys.Length - 1; i >= 0; i--) s.Key(keys[i], 0, false);
     }
 
-    public async Task CloseAsync()
+    public Task CloseAsync()
     {
-        if (_closed) return;
+        if (_closed) return Task.CompletedTask;
         _closed = true;
+        string with = Known ?? Target;
+        var parting = PartAsync();
+        _hub.Parting(with, parting);
+        return parting;
+    }
+
+    private async Task PartAsync()
+    {
         _generation++;
         _hub.Sessions.Remove(this);
         var s = Session;
@@ -344,6 +361,7 @@ public static class Pictures
         uint w = (uint)(dec.PixelWidth * k), h = (uint)(dec.PixelHeight * k);
         var data = await dec.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore,
             new BitmapTransform { ScaledWidth = w, ScaledHeight = h, InterpolationMode = BitmapInterpolationMode.Fant }, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
-        return Png.Encode(data.DetachPixelData(), (int)w, (int)h, (int)w * 4);
+        var px = data.DetachPixelData();
+        return await Task.Run(() => Png.Encode(px, (int)w, (int)h, (int)w * 4));
     }
 }

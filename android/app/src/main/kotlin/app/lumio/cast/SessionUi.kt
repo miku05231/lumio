@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
  */
 interface SessionUi {
     val stateFlow: StateFlow<ViewerState>
+    /** A picture of this connection has been on the screen. [ViewerState.hasPicture] is earlier: it only says that one has arrived. */
+    val pictureShown: Boolean
     fun setSurface(surface: Surface?)
     val device: RemoteDevice
     val preferences: AppSettings

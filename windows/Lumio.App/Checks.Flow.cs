@@ -95,7 +95,7 @@ internal sealed partial class Checks
             bool used = view.Surface.Pressing!();
             await Task.Delay(260);
             Ok(used && view.Dock.OpenPanel == null && !view.Dock.Shown, $"a press on the picture closes the panel and the dock and is used up (used={used}, panel={view.Dock.OpenPanel ?? "none"}, dock={view.Dock.Shown})");
-            view.Dock.Peek(); await Task.Delay(120);
+            view.Dock.Show(); await Task.Delay(120);
             Ok(view.Dock.Shown && !view.Surface.Pressing!() && !view.Dock.Shown, "with only the dock in view the press goes to the other side and the dock goes away");
             Ok(!view.Surface.Pressing!(), "without a menu every press goes to the other side");
 
@@ -323,7 +323,13 @@ internal sealed partial class Checks
     }
 
     private static bool HasText(DependencyObject root, string text) =>
-        Tree(root).OfType<TextBlock>().Any(t => t.Visibility == Visibility.Visible && (t.Text ?? "").Contains(text, StringComparison.Ordinal));
+        Tree(root).OfType<TextBlock>().Any(t => (t.Text ?? "").Contains(text, StringComparison.Ordinal) && InView(t));
+
+    private static bool InView(DependencyObject? d)
+    {
+        for (; d != null; d = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(d)) if (d is UIElement { Visibility: Visibility.Collapsed }) return false;
+        return true;
+    }
 
     private static T? Ancestor<T>(DependencyObject? d) where T : DependencyObject
     {

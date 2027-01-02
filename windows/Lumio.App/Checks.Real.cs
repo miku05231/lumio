@@ -115,6 +115,7 @@ internal sealed partial class Checks
     {
         var modes = what.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (modes.Contains("real-memory")) await RealMemoryAsync();
+        if (modes.Contains("real-quick")) await RealQuickAsync();
         if (modes.Contains("real")) await RealSessionsAsync();
 #if REAL_CORE
         if (modes.Contains("real-mutehost")) await RealMuteHostAsync();

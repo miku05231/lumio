@@ -7,23 +7,23 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Lumio.App.Motion;
 
-/// <summary>The named motions of docs/DESIGN.md. Everything runs on the compositor, never on the UI thread.</summary>
+/// <summary>The named motions of docs/DESIGN.md; the phone uses the same numbers. Everything runs on the compositor, never on the UI thread.
+/// What is clicked happens at once. A motion only accompanies it: it has no delay, nothing waits for its end, and it can turn round half way.</summary>
 public static class Moves
 {
     // Measured from recordings: the compositor uses 1 / Period as angular frequency, so a spring is
-    // within 2 percent of its goal after about 5 periods, not after one.
-    public const float SettleDamping = 0.82f, PressDamping = 0.7f, MorphDamping = 0.9f;
-    /// <summary>At rest after about 260 ms.</summary>
-    public static readonly TimeSpan SettlePeriod = TimeSpan.FromMilliseconds(56);
-    /// <summary>At rest after about 150 ms.</summary>
-    public static readonly TimeSpan PressPeriod = TimeSpan.FromMilliseconds(34);
-    /// <summary>At rest after about 420 ms.</summary>
-    public static readonly TimeSpan MorphPeriod = TimeSpan.FromMilliseconds(80);
-    public static readonly TimeSpan MorphTotal = TimeSpan.FromMilliseconds(420);
-    public static readonly TimeSpan FadeIn = TimeSpan.FromMilliseconds(200);
-    public static readonly TimeSpan FadeOut = TimeSpan.FromMilliseconds(140);
-    public static readonly TimeSpan ReducedFade = TimeSpan.FromMilliseconds(120);
-    public const int StaggerMs = 28, StaggerMax = 8;
+    // within 2 percent of its goal after about 4.5 periods, not after one.
+    public const float Damping = 0.9f;
+    /// <summary>A button under the finger. There after about 90 ms.</summary>
+    public static readonly TimeSpan PressPeriod = TimeSpan.FromMilliseconds(20);
+    /// <summary>Pages, panels, marks, notices. There after about 120 ms.</summary>
+    public static readonly TimeSpan SettlePeriod = TimeSpan.FromMilliseconds(25);
+    /// <summary>A device screen that becomes the session, and back. There after about 190 ms.</summary>
+    public static readonly TimeSpan MorphPeriod = TimeSpan.FromMilliseconds(40);
+    public static readonly TimeSpan FadeIn = TimeSpan.FromMilliseconds(80);
+    public static readonly TimeSpan FadeOut = TimeSpan.FromMilliseconds(60);
+    /// <summary>The light that the own screen throws: the one thing that may take its time, nobody waits for it.</summary>
+    public static readonly TimeSpan Glow = TimeSpan.FromMilliseconds(150);
 
     private static readonly Windows.UI.ViewManagement.UISettings SystemUi = new();
 
@@ -42,37 +42,36 @@ public static class Moves
         return Visual(e);
     }
 
+    /// <summary>Most of the way at once, then it settles: after a tenth of the time 45 percent are done. A curve that begins slowly looks late.</summary>
     public static CompositionEasingFunction Ease(Compositor c) =>
-        c.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0), new Vector2(0, 1));
+        c.CreateCubicBezierEasingFunction(new Vector2(0, 0), new Vector2(0, 1));
 
-    public static void SpringTo(CompositionObject target, string property, float value, float damping, TimeSpan period, TimeSpan delay = default)
+    public static void SpringTo(CompositionObject target, string property, float value, TimeSpan period)
     {
         if (Reduced) { Set(target, property, value); return; }
         var a = target.Compositor.CreateSpringScalarAnimation();
         a.FinalValue = value;
-        a.DampingRatio = damping;
+        a.DampingRatio = Damping;
         a.Period = period;
         a.StopBehavior = AnimationStopBehavior.LeaveCurrentValue;
-        if (delay > TimeSpan.Zero) { a.DelayTime = delay; a.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay; }
         target.StartAnimation(property, a);
     }
 
-    public static void SpringTo(CompositionObject target, string property, Vector3 value, float damping, TimeSpan period, TimeSpan delay = default)
+    public static void SpringTo(CompositionObject target, string property, Vector3 value, TimeSpan period)
     {
         if (Reduced) { Set(target, property, value); return; }
         var a = target.Compositor.CreateSpringVector3Animation();
         a.FinalValue = value;
-        a.DampingRatio = damping;
+        a.DampingRatio = Damping;
         a.Period = period;
         a.StopBehavior = AnimationStopBehavior.LeaveCurrentValue;
-        if (delay > TimeSpan.Zero) { a.DelayTime = delay; a.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay; }
         target.StartAnimation(property, a);
     }
 
-    public static void Settle(CompositionObject target, string property, float value) => SpringTo(target, property, value, SettleDamping, SettlePeriod);
-    public static void Settle(CompositionObject target, string property, Vector3 value) => SpringTo(target, property, value, SettleDamping, SettlePeriod);
-    public static void Morph(CompositionObject target, string property, float value) => SpringTo(target, property, value, MorphDamping, MorphPeriod);
-    public static void Morph(CompositionObject target, string property, Vector3 value) => SpringTo(target, property, value, MorphDamping, MorphPeriod);
+    public static void Settle(CompositionObject target, string property, float value) => SpringTo(target, property, value, SettlePeriod);
+    public static void Settle(CompositionObject target, string property, Vector3 value) => SpringTo(target, property, value, SettlePeriod);
+    public static void Morph(CompositionObject target, string property, float value) => SpringTo(target, property, value, MorphPeriod);
+    public static void Morph(CompositionObject target, string property, Vector3 value) => SpringTo(target, property, value, MorphPeriod);
 
     private static void Set(CompositionObject target, string property, float value)
     {
@@ -91,37 +90,76 @@ public static class Moves
         target.StartAnimation(property, a);
     }
 
-    public static void Fade(UIElement e, float to, TimeSpan? duration = null, TimeSpan delay = default) => Fade(Visual(e), to, duration, delay);
+    public static void Fade(UIElement e, float to, TimeSpan? duration = null) => Fade(Visual(e), to, duration);
 
-    public static void Fade(Visual v, float to, TimeSpan? duration = null, TimeSpan delay = default)
+    /// <summary>From the present opacity to the given one.</summary>
+    public static void Fade(Visual v, float to, TimeSpan? duration = null)
     {
         var a = v.Compositor.CreateScalarKeyFrameAnimation();
         a.InsertKeyFrame(1, to, Ease(v.Compositor));
-        a.Duration = Reduced ? ReducedFade : duration ?? (to > 0 ? FadeIn : FadeOut);
-        if (delay > TimeSpan.Zero && !Reduced) a.DelayTime = delay;
+        a.Duration = duration ?? (to > 0 ? FadeIn : FadeOut);
         v.StartAnimation("Opacity", a);
     }
 
-    /// <summary>Shows a collapsed element: fade in while it settles from a small offset.</summary>
-    public static void Enter(FrameworkElement e, Vector3 from, TimeSpan delay = default)
+    /// <summary>Shows a collapsed element: it is there at once and settles from a small offset. What is on its way out turns round
+    /// where it is, and what is already there stays as it is, so a new text in a notice does not blink.</summary>
+    public static void Enter(FrameworkElement e, Vector3 from)
     {
-        Tickets.Next(e);
+        var s = States.GetOrCreateValue(e);
+        bool visible = e.Visibility == Visibility.Visible;
+        if (visible && s.Shown) return;
+        var v = Movable(e);
+        if (!visible || !s.Leaving)
+        {
+            v.StopAnimation("Opacity");
+            v.Opacity = 0;
+            v.StopAnimation("Translation");
+            v.Properties.InsertVector3("Translation", Reduced ? Vector3.Zero : from);
+        }
+        s.Ticket++;
+        s.Stay(e);
+        s.Shown = true;
+        e.Visibility = Visibility.Visible;
+        Fade(v, 1);
+        SpringTo(v, "Translation", Vector3.Zero, SettlePeriod);
+    }
+
+    /// <summary>Shows an element without any motion.</summary>
+    public static void Stand(FrameworkElement e)
+    {
+        var s = States.GetOrCreateValue(e);
+        s.Ticket++;
+        s.Stay(e);
+        s.Shown = true;
         e.Visibility = Visibility.Visible;
         var v = Movable(e);
         v.StopAnimation("Opacity");
-        v.Opacity = 0;
-        Fade(v, 1, null, delay);
-        if (Reduced) { v.Properties.InsertVector3("Translation", Vector3.Zero); return; }
-        v.Properties.InsertVector3("Translation", from);
-        SpringTo(v, "Translation", Vector3.Zero, SettleDamping, SettlePeriod, delay);
+        v.StopAnimation("Translation");
+        v.Opacity = 1;
+        v.Properties.InsertVector3("Translation", Vector3.Zero);
     }
 
-    /// <summary>Fades out, moves a little, and collapses the element unless it was shown again meanwhile.</summary>
+    /// <summary>Takes an element away without any motion, also one that is just coming or going.</summary>
+    public static void Gone(FrameworkElement e)
+    {
+        var s = States.GetOrCreateValue(e);
+        s.Ticket++;
+        s.Stay(e);
+        s.Shown = false;
+        e.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Fades out, moves a little, and collapses the element unless it was shown again meanwhile. From the first moment it takes no
+    /// clicks any more: they belong to what lies behind it.</summary>
     public static void Exit(FrameworkElement e, Vector3 to, Action? done = null)
     {
         if (e.Visibility == Visibility.Collapsed) { done?.Invoke(); return; }
+        var s = States.GetOrCreateValue(e);
+        if (s.Leaving) { s.Done += done; return; }
+        int ticket = ++s.Ticket;
+        (s.Shown, s.Leaving, s.Hit, s.Done) = (false, true, e.IsHitTestVisible, done);
+        e.IsHitTestVisible = false;
         var v = Movable(e);
-        int ticket = Tickets.Next(e);
         var batch = v.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
         Fade(v, 0);
         if (!Reduced)
@@ -136,36 +174,72 @@ public static class Moves
         var keep = new WeakReference<FrameworkElement>(e);
         batch.Completed += (_, _) =>
         {
-            if (!keep.TryGetTarget(out var target) || Tickets.Current(target) != ticket) return;
+            if (!keep.TryGetTarget(out var target) || !States.TryGetValue(target, out var now) || now.Ticket != ticket) return;
             target.Visibility = Visibility.Collapsed;
-            done?.Invoke();
+            var run = now.Done;
+            now.Stay(target);
+            run?.Invoke();
         };
     }
 
-    /// <summary>First appearance of list items, 28 ms apart, at most eight steps.</summary>
-    public static void Stagger(FrameworkElement e, int index) =>
-        Enter(e, new Vector3(0, 12, 0), TimeSpan.FromMilliseconds(StaggerMs * Math.Min(index, StaggerMax)));
-
-    /// <summary>Neighbours glide to their new place when layout moves them.</summary>
-    public static void GlideOnLayout(UIElement e)
+    /// <summary>Neighbours glide to their new place when layout moves them. Not while somebody types: then the result has to stand still.</summary>
+    public static void GlideOnLayout(UIElement e, bool on = true)
     {
         var v = Visual(e);
+        if (!on || Reduced) { v.ImplicitAnimations = null; return; }
+        if (v.ImplicitAnimations != null) return;
         var c = v.Compositor;
         var a = c.CreateVector3KeyFrameAnimation();
         a.Target = "Offset";
         a.InsertExpressionKeyFrame(1, "this.FinalValue", Ease(c));
-        a.Duration = TimeSpan.FromMilliseconds(320);
+        a.Duration = TimeSpan.FromMilliseconds(120);
         var set = c.CreateImplicitAnimationCollection();
         set["Offset"] = a;
-        v.ImplicitAnimations = Reduced ? null : set;
+        v.ImplicitAnimations = set;
     }
 
-    private static class Tickets
+    /// <summary>Runs work once the first picture of what has just been changed is on its way to the screen, so that no click waits for it.</summary>
+    public static void AfterFrame(Action run)
     {
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, System.Runtime.CompilerServices.StrongBox<int>> Table = new();
-        public static int Next(UIElement e) => ++Table.GetOrCreateValue(e).Value;
-        public static int Current(UIElement e) => Table.GetOrCreateValue(e).Value;
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        int frames = 0;
+        void OnFrame(object? sender, object e)
+        {
+            // The first call comes before the layout of the changed frame, the second one after it has been handed over.
+            if (++frames == 2) Finish();
+        }
+        // A window that is not drawn has no frames.
+        var timer = queue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(80);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => Finish();
+        void Finish()
+        {
+            if (frames < 0) return;
+            frames = int.MinValue;
+            CompositionTarget.Rendering -= OnFrame;
+            timer.Stop();
+            queue.TryEnqueue(() => run());
+        }
+        CompositionTarget.Rendering += OnFrame;
+        timer.Start();
     }
+
+    private sealed class State
+    {
+        public int Ticket;
+        public bool Shown, Leaving, Hit;
+        public Action? Done;
+        /// <summary>It does not go away after all, or has gone: clicks are treated as before.</summary>
+        public void Stay(UIElement e)
+        {
+            if (!Leaving) return;
+            (Leaving, Done) = (false, null);
+            e.IsHitTestVisible = Hit;
+        }
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, State> States = new();
 }
 
 /// <summary>Attached behaviour: the element gives way under the finger and springs back.</summary>
@@ -176,7 +250,8 @@ public static class Press
     public static bool GetOn(DependencyObject o) => (bool)o.GetValue(OnProperty);
     public static void SetOn(DependencyObject o, bool value) => o.SetValue(OnProperty, value);
 
-    private static readonly PointerEventHandler Down = (s, _) => To((FrameworkElement)s, 0.97f);
+    // On a small button three percent are half a pixel, which nobody sees.
+    private static readonly PointerEventHandler Down = (s, _) => To((FrameworkElement)s, ((FrameworkElement)s).ActualWidth < 72 ? 0.94f : 0.97f);
     private static readonly PointerEventHandler Up = (s, _) => To((FrameworkElement)s, 1f);
 
     private static void OnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -194,6 +269,6 @@ public static class Press
         if (Moves.Reduced) return;
         var v = Moves.Visual(f);
         v.CenterPoint = new Vector3((float)f.ActualWidth / 2, (float)f.ActualHeight / 2, 0);
-        Moves.SpringTo(v, "Scale", new Vector3(scale, scale, 1), Moves.PressDamping, Moves.PressPeriod);
+        Moves.SpringTo(v, "Scale", new Vector3(scale, scale, 1), Moves.PressPeriod);
     }
 }

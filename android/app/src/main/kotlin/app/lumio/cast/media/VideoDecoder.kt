@@ -23,8 +23,10 @@ import java.util.ArrayDeque
  * Hardware decoding straight to a surface. Frames go into the codec on the network thread when a buffer is
  * free, and come out on the codec's own thread; nothing waits in a queue in between. When the phone cannot
  * keep up, the backlog is dropped and a key frame is requested, instead of the delay growing.
+ * [onPicture] says false when a stream begins that needs a new codec, and true once a picture of it is really on the screen. Both are said under the
+ * lock, so they come in the order in which they are true. A fast phone shows the first picture before anybody has heard of the new state of the session.
  */
-class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsupported: (VideoCodec) -> Unit) : VideoSink {
+class VideoDecoder(private val onPicture: (Boolean) -> Unit, private val onUnsupported: (VideoCodec) -> Unit) : VideoSink {
     private class Pending(var data: ByteArray, var size: Int, var ptsUs: Long, var key: Boolean)
 
     override var onKeyFrameNeeded: () -> Unit = {}
@@ -63,6 +65,7 @@ class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsuppo
     private var statsAt = System.nanoTime()
     private val outputAt = LongArray(RING)
     private var pictureReported = false
+    private var pictureDue = false
 
     fun setSurface(value: Surface?) {
         synchronized(lock) {
@@ -82,9 +85,11 @@ class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsuppo
             val old = this.format
             this.format = format
             pacer.reset(format.fps)
-            if (old?.codec != format.codec || old.width != format.width || old.height != format.height) {
+            // Another bitrate or frame rate, or a connection that comes back, keeps the codec: the last picture stays and nothing has to cover it.
+            if (needsNewCodec(codec != null, old, format)) {
                 // Sizes may change in the stream, but not every decoder survives it. A new one always does.
                 releaseCodec()
+                onPicture(false)
                 needKey = true
                 failures = 0
             }
@@ -226,7 +231,11 @@ class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsuppo
             try {
                 if (info.size == 0 && info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) c.releaseOutputBuffer(index, false)
                 // Two frames for one refresh: the later one replaces the earlier one in the compositor.
-                else c.releaseOutputBuffer(index, pacer.releaseAtUs(info.presentationTimeUs, now / 1000, smooth) * 1000)
+                else {
+                    c.releaseOutputBuffer(index, pacer.releaseAtUs(info.presentationTimeUs, now / 1000, smooth) * 1000)
+                    // Some decoders report a picture only together with the next one, and a screen where nothing moves has no next one.
+                    if (!pictureDue) { pictureDue = true; handler.postDelayed({ pictureUp(mine) }, SHOWN_AT_LATEST_MS) }
+                }
                 failures = 0
             } catch (e: IllegalStateException) {
                 fail(e)
@@ -241,7 +250,6 @@ class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsuppo
     }
 
     private fun onRendered(mine: Int, pts: Long, nano: Long) {
-        val first: Boolean
         synchronized(lock) {
             if (mine != generation) return
             shown++
@@ -250,10 +258,16 @@ class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsuppo
                 rendered++
                 break
             }
-            first = !pictureReported
-            pictureReported = true
         }
-        if (first) onFirstPicture()
+        pictureUp(mine)
+    }
+
+    private fun pictureUp(mine: Int) {
+        synchronized(lock) {
+            if (mine != generation || pictureReported || !pictureDue) return
+            pictureReported = true
+            onPicture(true)
+        }
     }
 
     private fun fail(e: Exception) {
@@ -269,6 +283,7 @@ class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsuppo
         freeInputs.clear()
         waiting.clear()
         pictureReported = false
+        pictureDue = false
         lastPts = -1
         val c = codec ?: return
         codec = null
@@ -305,6 +320,10 @@ class VideoDecoder(private val onFirstPicture: () -> Unit, private val onUnsuppo
         const val TAG = "Decoder"
         const val RING = 64
         const val MAX_WAITING = 6
-
+        const val SHOWN_AT_LATEST_MS = 100L
     }
 }
+
+/** Without a codec the surface went away in between, and the new one is empty: then the same format begins with an empty stage too. */
+internal fun needsNewCodec(running: Boolean, old: VideoFormat?, new: VideoFormat): Boolean =
+    !running || old?.codec != new.codec || old.width != new.width || old.height != new.height

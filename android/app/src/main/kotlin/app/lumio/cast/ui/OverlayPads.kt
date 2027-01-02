@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -85,8 +86,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import app.lumio.cast.SessionUi
 import app.lumio.cast.session.ControlKind
 import app.lumio.cast.session.MacroAction
@@ -125,6 +124,7 @@ private class PadInputs(private val controller: SessionUi, private val scope: Co
     // A game looks at its controller once per picture, so a shorter press than this could pass between two looks.
     private val pressedAt = mutableMapOf<Any, Long>()
     private val releases = mutableMapOf<Any, Job>()
+    private var closed = false
 
     /** Runs [release] as soon as the press of [what] has lasted long enough to be seen. */
     private fun releaseLater(what: Any, release: () -> Unit) {
@@ -167,6 +167,7 @@ private class PadInputs(private val controller: SessionUi, private val scope: Co
     }
 
     fun push() {
+        if (closed) return
         controller.sendPad(
             PadState(
                 buttons = buttons,
@@ -180,7 +181,9 @@ private class PadInputs(private val controller: SessionUi, private val scope: Co
         )
     }
 
-    fun reset() {
+    /** Lets go of everything and is deaf from then on: a finger may still rest on a control that is fading away. */
+    fun close() {
+        closed = true
         releases.values.forEach { it.cancel() }
         releases.clear()
         buttonMasks.clear()
@@ -210,15 +213,15 @@ private fun padLabel(control: OverlayControl): String = when (control.kind) {
     else -> control.label.ifBlank { Vk.names[control.button] ?: "按键" }
 }
 
-/** The translucent, editable glass gamepad. */
+/** The translucent, editable glass gamepad. When it is no longer [live] it only fades away. */
 @Composable
-fun GamepadOverlay(controller: SessionUi, modifier: Modifier = Modifier) {
+fun GamepadOverlay(controller: SessionUi, modifier: Modifier = Modifier, live: Boolean = true) {
     if (controller.padLayout.controls.isEmpty()) return
     val colors = LocalLumioColors.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val inputs = remember(controller) { PadInputs(controller, scope) }
-    DisposableEffect(inputs) { onDispose { inputs.reset() } }
+    val inputs = remember(controller, live) { PadInputs(controller, scope) }
+    DisposableEffect(inputs) { onDispose { if (live) inputs.close() } }
 
     BoxWithConstraints(modifier) {
         val editing = controller.padEditing
@@ -341,7 +344,7 @@ private fun StickControl(control: OverlayControl, inputs: PadInputs, editing: Bo
     Canvas(
         modifier
             .then(
-                if (editing) Modifier else Modifier.pointerInput(control.id) {
+                if (editing) Modifier else Modifier.pointerInput(control.id, inputs) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -411,7 +414,7 @@ private fun DPadControl(control: OverlayControl, inputs: PadInputs, editing: Boo
     Canvas(
         modifier
             .then(
-                if (editing) Modifier else Modifier.pointerInput(control.id) {
+                if (editing) Modifier else Modifier.pointerInput(control.id, inputs) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -512,7 +515,7 @@ private fun FaceButton(control: OverlayControl, inputs: PadInputs, editing: Bool
             .background(bg)
             .border(1.2.dp, border, shape)
             .then(
-                if (editing || bit == 0) Modifier else Modifier.pointerInput(control.id, bit) {
+                if (editing || bit == 0) Modifier else Modifier.pointerInput(control.id, bit, inputs) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -568,7 +571,7 @@ private fun TriggerControl(control: OverlayControl, inputs: PadInputs, editing: 
             .background(bg)
             .border(1.2.dp, border, shape)
             .then(
-                if (editing) Modifier else Modifier.pointerInput(control.id) {
+                if (editing) Modifier else Modifier.pointerInput(control.id, inputs) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -623,7 +626,8 @@ private fun KeyCap(controller: SessionUi, control: OverlayControl, label: String
     val colors = LocalLumioColors.current
     val haptics = LocalHapticFeedback.current
     val hapticEnabled = LocalHapticsEnabled.current
-    var pressed by remember(control.id) { mutableStateOf(false) }
+    val press = rememberPress()
+    val pressed = press.held
     val running = control.kind == ControlKind.MACRO && controller.runningMacroId == control.id
     val shape = RoundedCornerShape(10.dp)
     val bg = if (pressed || running) colors.teal else Color(0xFF173032).copy(alpha = if (editing) 0.94f else 0.78f)
@@ -631,16 +635,15 @@ private fun KeyCap(controller: SessionUi, control: OverlayControl, label: String
     val canTap = control.keys.isNotEmpty() || (control.kind == ControlKind.MACRO && control.macro.isNotEmpty())
     Box(
         modifier
-            .graphicsLayer { val k = if (pressed) 0.94f else 1f; scaleX = k; scaleY = k }
-            .clip(shape)
-            .background(bg)
-            .border(1.2.dp, if (pressed || running) colors.teal else Color.White.copy(alpha = 0.34f), shape)
             .then(
-                if (editing || !canTap) Modifier else Modifier.clickable {
+                if (editing || !canTap) Modifier else Modifier.clickable(remember { MutableInteractionSource() }, null) {
                     if (hapticEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (control.kind == ControlKind.MACRO) controller.toggleMacro(control) else controller.sendChord(control.keys)
-                },
-            ),
+                }.pressInput(press),
+            )
+            .pressLayer(press, shape)
+            .background(bg)
+            .border(1.2.dp, if (pressed || running) colors.teal else Color.White.copy(alpha = 0.34f), shape),
         contentAlignment = Alignment.Center,
     ) {
         Text(if (running) "■ $label" else label, color = fg, fontSize = if (label.length <= 4) 13.sp else 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 5.dp))
@@ -1134,8 +1137,8 @@ private fun MacroEditPanel(controller: SessionUi, control: OverlayControl, modif
 private fun MacroKeyPickerDialog(initial: Int?, onDismiss: () -> Unit, onPicked: (Int) -> Unit) {
     val colors = LocalLumioColors.current
     var selected by remember(initial) { mutableStateOf(initial) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        FloatingSurface(Modifier.padding(20.dp).widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 640.dp)) {
+    LumioDialog(open = true, onDismiss) {
+        FloatingSurface(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 640.dp)) {
             Column(Modifier.padding(20.dp)) {
                 Text("选择连招按键", style = MaterialTheme.typography.titleLarge.copy(color = colors.ink))
                 Spacer(Modifier.height(4.dp))
@@ -1176,8 +1179,8 @@ private val PICKER_KEYS: List<Int> = buildList {
 private fun KeyPickerDialog(initial: List<Int>, onDismiss: () -> Unit, onPicked: (List<Int>) -> Unit) {
     val colors = LocalLumioColors.current
     var selected by remember(initial) { mutableStateOf(initial.take(4)) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        FloatingSurface(Modifier.padding(20.dp).widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 640.dp)) {
+    LumioDialog(open = true, onDismiss) {
+        FloatingSurface(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 640.dp)) {
             Column(Modifier.padding(20.dp)) {
                 Text("选择按键", style = MaterialTheme.typography.titleLarge.copy(color = colors.ink))
                 Spacer(Modifier.height(4.dp))

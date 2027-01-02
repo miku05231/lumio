@@ -1,7 +1,6 @@
 package app.lumio.cast.ui
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,10 +14,10 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Tablet
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -55,14 +54,15 @@ fun LitScreen(kind: DeviceKind, picture: ImageBitmap?, lit: Boolean, maxWidth: D
     val side = if (kind == DeviceKind.LAPTOP) 16.dp else 0.dp
     val fitWidth = minOf((maxHeight - foot).value * aspect, (maxWidth - side).value).dp
     val fitHeight = (fitWidth.value / aspect).dp
-    val dim by animateFloatAsState(if (lit || picture == null) 0f else 0.58f, tween(240), label = "screen-dim")
+    val motion = LocalLumioMotion.current
+    val dim = animateFloatAsState(if (lit || picture == null) 0f else 0.58f, motion.fade(motion.veilMs), label = "screen-dim")
     val edge = if (colors.dark) Color(0x26DFF5F2) else Color(0x2614302D)
     val footColor = if (colors.dark) Color(0xFF34474A) else Color(0xFFB3C4C0)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(sheet.size(fitWidth, fitHeight).clip(ScreenShape).background(if (colors.dark) Color(0xFF1E2C2E) else Color(0xFFD5E3E0)), contentAlignment = Alignment.Center) {
             if (picture != null) {
                 Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                if (dim > 0f) Box(Modifier.fillMaxSize().background(colors.bg.copy(alpha = dim)))
+                Box(Modifier.fillMaxSize().drawBehind { drawRect(colors.bg, alpha = dim.value) })
             } else {
                 // The leaning edge of the Lumio mark, as on an unlit pane of glass.
                 Canvas(Modifier.fillMaxSize()) {

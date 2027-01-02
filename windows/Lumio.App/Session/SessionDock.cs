@@ -26,7 +26,7 @@ public sealed partial class SessionDock : UserControl
     private readonly ContentControl _panelHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private readonly Dictionary<string, Button> _buttons = [];
     private readonly DispatcherTimer _hide = new() { Interval = TimeSpan.FromSeconds(2.5) };
-    private readonly DispatcherTimer _edge = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private readonly DispatcherTimer _edge = new() { Interval = TimeSpan.FromMilliseconds(70) }; // enough to tell resting from passing by
     private readonly List<Action> _panelRefresh = [];
     private Action? _panelClosed;
     private bool _shown, _over, _narrow, _tiny;
@@ -135,7 +135,7 @@ public sealed partial class SessionDock : UserControl
         Rest();
         if (_shown) return;
         _shown = true;
-        Moves.Enter(_bar, new Vector3(0, -56, 0));
+        Moves.Enter(_bar, new Vector3(0, -24, 0));
         Moves.Fade(_handle, 0);
     }
 
@@ -144,7 +144,7 @@ public sealed partial class SessionDock : UserControl
         if (!_shown) return;
         _shown = false;
         ClosePanel();
-        Moves.Exit(_bar, new Vector3(0, -40, 0));
+        Moves.Exit(_bar, new Vector3(0, -12, 0));
         Moves.Fade(_handle, 1);
     }
 
@@ -161,9 +161,6 @@ public sealed partial class SessionDock : UserControl
 
     internal bool Shown => _shown;
     private void Rest() { _hide.Stop(); _hide.Start(); }
-
-    /// <summary>Shown once when a session starts, so that people know where the dock lives.</summary>
-    public void Peek() => Show();
 
     /// <summary>Keyboard way in and out.</summary>
     public void Toggle(bool focus)
@@ -185,7 +182,16 @@ public sealed partial class SessionDock : UserControl
         Show();
     }
 
-    public void Release() { _hide.Stop(); _edge.Stop(); _hide.Tick -= OnHideTick; _edge.Tick -= OnEdgeTick; ClosePanel(); _panelHost.Content = null; }
+    public void Release()
+    {
+        _hide.Stop(); _edge.Stop(); _hide.Tick -= OnHideTick; _edge.Tick -= OnEdgeTick; ClosePanel(); _panelHost.Content = null;
+        // A closed window and a session that moves to a window of its own take the view away as it is. The next session begins without the bar.
+        _shown = false;
+        Moves.Gone(_bar);
+        var handle = Moves.Visual(_handle);
+        handle.StopAnimation("Opacity");
+        handle.Opacity = 1;
+    }
 
     /// <summary>Takes the dock back into use when its view is reused for a new session.</summary>
     public void Reactivate()
@@ -258,14 +264,15 @@ public sealed partial class SessionDock : UserControl
         double left = Math.Clamp(center - _panel.Width / 2, 8, Math.Max(8, ActualWidth - _panel.Width - 8));
         left = Math.Round(left / 4) * 4; // keep the popup on the layout grid
         _panel.Margin = new Thickness(left, _narrow ? 72 : 80, 0, 16);
+        // From one panel to the next only the content changes, and the place. The first one opens out of its button.
         var v = Moves.Movable(_panel);
         v.CenterPoint = new Vector3((float)(center - left), -10, 0);
-        Moves.Enter(_panel, Vector3.Zero);
-        if (!Moves.Reduced)
+        if (_panel.Visibility == Visibility.Collapsed && !Moves.Reduced)
         {
-            v.Scale = new Vector3(0.86f, 0.86f, 1);
+            v.Scale = new Vector3(0.96f, 0.96f, 1);
             Moves.Settle(v, "Scale", Vector3.One);
         }
+        Moves.Enter(_panel, Vector3.Zero);
         Refresh();
         if (from.FocusState == FocusState.Keyboard) content.Loaded += (_, _) => (FocusManager.FindFirstFocusableElement(content) as Control)?.Focus(FocusState.Keyboard);
     }
@@ -278,7 +285,7 @@ public sealed partial class SessionDock : UserControl
         _panelRefresh.Clear();
         _panelClosed?.Invoke();
         _panelClosed = null;
-        if (animate) { Moves.Exit(_panel, new Vector3(0, -6, 0)); Refresh(); Rest(); if (!HasKeyboard()) _view.FocusPicture(); }
+        if (animate) { Moves.Exit(_panel, new Vector3(0, -4, 0)); Refresh(); Rest(); if (!HasKeyboard()) _view.FocusPicture(); }
     }
 
     private static TextBlock Head(string text) { var t = Ui.Text(text, "Text13Strong"); t.Margin = new Thickness(0, 0, 0, 2); return t; }

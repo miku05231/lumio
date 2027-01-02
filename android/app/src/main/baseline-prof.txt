@@ -1,0 +1,11 @@
+# The app's own screens run warm after an install. Without these rules only the libraries are compiled ahead.
+Lapp/lumio/cast/*;
+Lapp/lumio/cast/ui/**;
+Lapp/lumio/cast/session/**;
+Lapp/lumio/cast/media/**;
+Lapp/lumio/core/**;
+HSPLapp/lumio/cast/*;->**(**)**
+HSPLapp/lumio/cast/ui/**->**(**)**
+HSPLapp/lumio/cast/session/**->**(**)**
+HSPLapp/lumio/cast/media/**->**(**)**
+HSPLapp/lumio/core/**->**(**)**

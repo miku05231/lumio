@@ -1,13 +1,15 @@
 package app.lumio.cast.ui
 
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -19,13 +21,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lumio.cast.ThemeChoice
+import kotlin.math.cbrt
 
 /** Every colour in the Android palette comes from docs/DESIGN.md; screens never hard-code a token. */
 @Immutable
@@ -61,34 +67,67 @@ internal val DarkLumio = LumioColors(
 
 val LocalLumioColors = staticCompositionLocalOf { LightLumio }
 
-/** Named motion tokens. A spring is within 2 percent of its goal after about 4 / (damping * sqrt(stiffness)) seconds. */
+/**
+ * The one table of everything that moves, with the same numbers as on Windows. A motion starts from where a thing is, so it can be turned round half
+ * way; nothing waits for its turn. Each helper ends its spring when less than a pixel is left: the default of Compose is a hundredth of one, which
+ * keeps a thing busy for twice the time that anybody can see it move.
+ *
+ * With [reduceMotion] every way is gone at once and only short fades are left.
+ */
 @Immutable
 data class LumioMotion(
     val reduceMotion: Boolean = false,
 ) {
-    val pressDamping = 0.7f
-    val pressStiffness = 860f // about 190 ms
     val pressScale = 0.97f
-    val settleDamping = 0.82f
-    val settleStiffness = 320f // about 270 ms
-    val morphDamping = 0.9f
-    val morphTotalMs = 420
-    val morphStiffness = 156f
-    val fadeOutMs = 140
-    val fadeInMs = 200
-    val staggerMs = 28
-    val staggerMax = 8
-    val reducedMs = 120
-    val ease = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val pageTravel = 6.dp
+    val panelTravel = 28.dp
+    /** So much of a new page shows in the very frame of the tap. */
+    val pageFrom = 0.4f
+    /** The part of a line that a digit travels when it changes. */
+    val rollPart = 0.4f
 
-    fun <T> press() = if (reduceMotion) tween<T>(reducedMs) else spring(dampingRatio = pressDamping, stiffness = pressStiffness)
-    fun <T> settle() = if (reduceMotion) tween<T>(reducedMs) else spring(dampingRatio = settleDamping, stiffness = settleStiffness)
-    fun <T> morph() = if (reduceMotion) tween<T>(reducedMs) else spring(dampingRatio = morphDamping, stiffness = morphStiffness)
-    fun enterTransform(): ContentTransform =
-        fadeIn(tween(if (reduceMotion) reducedMs else fadeInMs, easing = ease)) togetherWith
-            fadeOut(tween(if (reduceMotion) reducedMs else fadeOutMs, easing = ease))
-    fun enterMs(solution: Long) = if (reduceMotion) reducedMs else solution.toInt()
-    fun staggerDelay(index: Int) = if (reduceMotion) 0 else index.coerceAtMost(staggerMax) * staggerMs
+    val inMs = 80
+    val outMs = 60
+    /** Between the screen of a device in the list and the session in it. */
+    val boundsMs = 90
+    val wordsMs = 100
+    val veilMs = 120
+    /** Most connections stand earlier than this, before anybody could have read a word. */
+    val patienceMs = 600L
+    /** After a change of the picture the last one stays so long without a word. */
+    val changeMs = 900L
+    /** From the last picture to the first live one. */
+    val pictureMs = 100
+    val rollMs = 120
+    /** The reports about a file come this often, so its bar is always on its way to the newest one. */
+    val reportMs = 100
+    /** A number that changed a shorter time ago is set and does not roll. */
+    val calmMs = 400L
+
+    /** The cubic Bezier (0, 0, 0, 1), written out: 45 percent of the way are done after a tenth of the time. */
+    val ease = Easing { x -> cbrt(x).let { it * it * (3f - 2f * it) } }
+
+    private fun <T> move(stiffness: Float, rest: T): FiniteAnimationSpec<T> = if (reduceMotion) snap() else spring(0.9f, stiffness, rest)
+
+    /** Back from a press: about 90 ms. */
+    fun press(): FiniteAnimationSpec<Float> = move(2500f, 0.0005f)
+
+    /** Short ways of panels and lists: about 110 ms. */
+    fun settleOffset(): FiniteAnimationSpec<IntOffset> = move(SETTLE, IntOffset(1, 1))
+    fun settlePoint(): FiniteAnimationSpec<Offset> = move(SETTLE, Offset(1f, 1f))
+    fun settleScale(): FiniteAnimationSpec<Float> = move(SETTLE, 0.0005f)
+
+    /** A screen that grows into its session and back: about 200 ms. */
+    fun morph(): FiniteAnimationSpec<Rect> = move(625f, Rect(1f, 1f, 1f, 1f))
+
+    fun <T> fade(ms: Int): FiniteAnimationSpec<T> = tween(if (reduceMotion) ms.coerceAtMost(inMs) else ms, easing = ease)
+    fun appear(ms: Int = inMs): EnterTransition = fadeIn(fade(ms))
+    fun vanish(ms: Int = outMs): ExitTransition = fadeOut(fade(ms))
+
+    /** Even steps towards the newest report. */
+    fun follow(): FiniteAnimationSpec<Float> = if (reduceMotion) snap() else tween(reportMs, easing = LinearEasing)
+
+    private companion object { const val SETTLE = 1600f }
 }
 
 val LocalLumioMotion = staticCompositionLocalOf { LumioMotion() }
@@ -118,6 +157,7 @@ val tabular = TextStyle(fontFeatureSettings = "tnum")
 fun LumioTheme(
     choice: ThemeChoice = ThemeChoice.SYSTEM,
     reduceMotion: Boolean = false,
+    haptics: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val dark = when (choice) {
@@ -137,7 +177,7 @@ fun LumioTheme(
         outline = colors.inkFaint, error = colors.coral, onError = colors.onTeal, secondary = colors.teal, onSecondary = colors.onTeal,
         secondaryContainer = colors.tealWash, onSecondaryContainer = colors.ink, tertiary = colors.amber,
     )
-    CompositionLocalProvider(LocalLumioColors provides colors, LocalLumioMotion provides LumioMotion(reduceMotion)) {
+    CompositionLocalProvider(LocalLumioColors provides colors, LocalLumioMotion provides LumioMotion(reduceMotion), LocalHapticsEnabled provides haptics) {
         MaterialTheme(colorScheme = scheme, typography = LumioType, shapes = LumioShapes, content = content)
     }
 }
