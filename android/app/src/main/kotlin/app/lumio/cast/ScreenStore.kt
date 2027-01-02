@@ -47,6 +47,13 @@ object ScreenStore {
         }
     }
 
+    /** The device was taken out of the list, and nothing of its screen stays behind. */
+    fun forget(fingerprint: String) {
+        pictures.remove(fingerprint)
+        val file = file(fingerprint) ?: return
+        disk.execute { file.delete() }
+    }
+
     /** Copies what the surface shows now. Nobody waits for it; the request itself can block until the copy is made, so the main thread does not make it. */
     fun take(fingerprint: String, view: SurfaceView?) {
         val w = view?.width ?: 0

@@ -79,6 +79,8 @@ public sealed partial class SessionView : UserControl
     public PointerMode Pointer => _pointer;
     public SessionDock Dock => _dock;
     public StatsLine Stats => _stats;
+    /// <summary>A picture of this connection has been drawn.</summary>
+    internal bool Pictured => _firstFrame;
     public InputSurface Surface => _surface;
     public Window? Host { get; private set; }
 

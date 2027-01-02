@@ -5,7 +5,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -149,5 +152,25 @@ class SessionBehaviourTest {
         compose.onNodeWithText(gone.name, substring = true).performClick()
         compose.onNodeWithText(asleep.name, substring = true).performClick()
         assertEquals(listOf(asleep), asked)
+    }
+
+    @Test fun aKnownDeviceCanBeForgottenAlsoWhileItSleeps() {
+        val gone = PreviewData.laptop.copy(online = false, trusted = true)
+        val stranger = PreviewData.tablet.copy(online = true, trusted = false)
+        val (asked, forgotten) = ArrayList<RemoteDevice>() to ArrayList<RemoteDevice>()
+        show { DevicesScreen(devices = listOf(gone, stranger), onConnect = { asked += it }, canWake = { true }, onForget = { forgotten += it }) }
+        compose.onAllNodesWithContentDescription("忘记${stranger.name}").assertCountEquals(0)
+        compose.onNodeWithContentDescription("忘记${gone.name}").performClick()
+        compose.onNodeWithText("忘记${gone.name}？").assertExists()
+        compose.onNodeWithText("取消").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("忘记${gone.name}？").assertCountEquals(0)
+        assertEquals(emptyList<RemoteDevice>(), forgotten)
+        // A long press leads to the same question.
+        compose.onNodeWithText(gone.name, substring = true).performTouchInput { longClick() }
+        compose.onNodeWithText("忘记").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(gone), forgotten)
+        assertEquals("none of this connects", emptyList<RemoteDevice>(), asked)
     }
 }

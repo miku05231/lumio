@@ -12,7 +12,7 @@ Unicode true
 !include "nsDialogs.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.4.0"
+  !define VERSION "1.4.1"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "..\dist\Lumio-${VERSION}-win-x64-setup.exe"

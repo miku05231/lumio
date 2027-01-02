@@ -3,10 +3,10 @@
 # Input:  dist\win-x64 (made by tools\publish-windows.ps1)
 # Output: dist\Lumio-<version>-win-x64-setup.exe
 #
-# Usage: pwsh -NoProfile -File tools\build-installer.ps1 [-Makensis <path to makensis.exe>]
+# Usage: pwsh -NoProfile -File tools\build-installer.ps1 [-Makensis <path to makensis.exe>] [-Folder win-x64-next]
 # makensis is looked up from -Makensis, $env:LUMIO_MAKENSIS and PATH.
 
-param([string]$Makensis)
+param([string]$Makensis, [ValidatePattern('^[\w-]+$')][string]$Folder = 'win-x64')
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -18,10 +18,10 @@ function Fail([string]$message) {
 }
 
 $props = Get-Content (Join-Path $root 'windows\Directory.Build.props') -Raw -Encoding UTF8
-$version = '1.4.0'
+$version = '1.4.1'
 if ($props -match '<Version>([^<]+)</Version>') { $version = $Matches[1].Trim() }
 $dist = Join-Path $root 'dist'
-$payload = Join-Path $dist 'win-x64'
+$payload = Join-Path $dist $Folder
 $script = Join-Path $root 'installer\Lumio.nsi'
 $outFile = Join-Path $dist ("Lumio-$version-win-x64-setup.exe")
 $log = Join-Path $root '.work\installer-build.txt'

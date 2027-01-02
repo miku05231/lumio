@@ -106,6 +106,14 @@ class Discovery(
         }
     }
 
+    /**
+     * A session of ours with this device is over, so it is not in use any more. Its own word follows within moments; whoever else uses it makes it busy
+     * again with that.
+     */
+    fun free(fingerprint: String) {
+        found.computeIfPresent(fingerprint) { _, a -> if (a.busy) a.copy(busy = false) else a }
+    }
+
     private fun handle(s: DatagramSocket, packet: DatagramPacket) {
         val o = try {
             Json.parseObject(packet.data, packet.offset, packet.length)
@@ -115,11 +123,7 @@ class Discovery(
         if (o.str("m") != "lumio" || (o.int("v") ?: 0) < 1) return
         when (o.str("t")) {
             "who" -> reply(s, packet.address, packet.port)
-            "here" -> parse(o, packet.address)?.let { a ->
-                if (a.fingerprint == self().str("fp")) return
-                val old = found.put(a.fingerprint, a)
-                if (old == null || old.copy(seenMs = a.seenMs) != a || a.seenMs - old.seenMs > OFFLINE_MS) onChanged()
-            }
+            "here" -> hear(o, packet.address)
             "bye" -> o.str("fp")?.let { fp ->
                 val known = found[fp]
                 // Only the device itself can say goodbye for itself.
@@ -129,6 +133,13 @@ class Discovery(
                 }
             }
         }
+    }
+
+    internal fun hear(o: JsonObject, from: InetAddress) {
+        val a = parse(o, from) ?: return
+        if (a.fingerprint == self().str("fp")) return
+        val old = found.put(a.fingerprint, a)
+        if (old == null || old.copy(seenMs = a.seenMs) != a || a.seenMs - old.seenMs > OFFLINE_MS) onChanged()
     }
 
     private fun parse(o: JsonObject, from: InetAddress): Announcement? {

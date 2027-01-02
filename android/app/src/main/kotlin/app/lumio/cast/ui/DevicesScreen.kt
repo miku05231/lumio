@@ -4,7 +4,9 @@ import android.os.SystemClock
 import android.view.InputDevice
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -35,9 +37,10 @@ import app.lumio.core.PairingRequest
 import app.lumio.core.RemoteDevice
 import kotlinx.coroutines.delay
 
-/** A device: its lit screen, its name, its state. No card around it; the screen is the object. */
+/** A device: its lit screen, its name, its state. No card around it; the screen is the object. [onMore] is there for devices that can be forgotten. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, onWatch: (() -> Unit)?, sheet: Modifier, canWake: Boolean, waking: Boolean, modifier: Modifier = Modifier) {
+private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, onWatch: (() -> Unit)?, onMore: (() -> Unit)?, sheet: Modifier, canWake: Boolean, waking: Boolean, modifier: Modifier = Modifier) {
     val colors = LocalLumioColors.current
     val typo = MaterialTheme.typography
     val (statusText, statusColor) = when {
@@ -53,7 +56,10 @@ private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, 
     val press = rememberPress()
     Column(
         modifier.fillMaxWidth()
-            .clickable(remember { MutableInteractionSource() }, null, role = Role.Button, onClickLabel = if (device.online) "连接" else if (canWake) "唤醒并连接" else null, onClick = onClick)
+            .combinedClickable(
+                remember { MutableInteractionSource() }, null, role = Role.Button, onClickLabel = if (device.online) "连接" else if (canWake) "唤醒并连接" else null,
+                onLongClickLabel = if (onMore != null) "忘记这台设备" else null, onLongClick = onMore, onClick = onClick,
+            )
             .pressInput(press)
             .semantics(mergeDescendants = true) {},
     ) {
@@ -75,6 +81,37 @@ private fun DeviceItem(device: RemoteDevice, maxWidth: Dp, onClick: () -> Unit, 
                 }
             }
             if (onWatch != null) LumioButton("仅观看", onWatch, primary = false, compact = true)
+            if (onMore != null) Box(Modifier.size(44.dp).pressable(RoundedCornerShape(50), onClick = onMore), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.MoreHoriz, "忘记${device.name}", tint = colors.inkSoft, modifier = Modifier.size(22.dp))
+            }
+        }
+    }
+}
+
+/** What can be done with a known device besides connecting: taking it out of the list. */
+@Composable
+private fun DeviceDialog(device: RemoteDevice?, onForget: (RemoteDevice) -> Unit, onDismiss: () -> Unit) {
+    val colors = LocalLumioColors.current
+    val typo = MaterialTheme.typography
+    // The window still shows its words while it fades.
+    val last = remember { arrayOf<RemoteDevice?>(null) }
+    if (device != null) last[0] = device
+    LumioDialog(device != null, onDismiss) {
+        val of = last[0] ?: return@LumioDialog
+        FloatingSurface(Modifier.widthIn(max = 360.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(22.dp)) {
+                Text("忘记${of.name}？", style = typo.headlineMedium.copy(color = colors.ink))
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    // Who is there stays in sight, like any device nearby.
+                    if (of.online) "会取消配对并断开它的连接，它最后的画面也会删掉。它在线时仍会出现在列表里，下次连接要重新配对。" else "会从列表里移除，它最后的画面也会删掉。下次连接要重新配对。",
+                    style = typo.bodyMedium.copy(color = colors.inkSoft))
+                Spacer(Modifier.height(22.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LumioButton("取消", onDismiss, Modifier.weight(1f), primary = false)
+                    LumioButton("忘记", { onForget(of) }, Modifier.weight(1f), danger = true)
+                }
+            }
         }
     }
 }
@@ -135,6 +172,7 @@ fun DevicesScreen(
     onRefresh: () -> Unit = {},
     onConnect: (RemoteDevice) -> Unit = {},
     onWatch: (RemoteDevice) -> Unit = {},
+    onForget: (RemoteDevice) -> Unit = {},
     /** A sleeping device that a tap may wake. */
     canWake: (RemoteDevice) -> Boolean = { false },
     waking: String? = null,
@@ -149,6 +187,10 @@ fun DevicesScreen(
         // This phone has its own page (投屏); here are only the others.
         devices.filter { it.id != localDeviceId }.sortedWith(compareByDescending<RemoteDevice> { it.online }.thenByDescending { it.trusted }.thenBy { it.name.lowercase() })
     }
+    var asked by remember { mutableStateOf<String?>(null) }
+    val front = LocalPageInFront.current
+    LaunchedEffect(front) { if (!front) asked = null }
+    DeviceDialog(if (front) sorted.firstOrNull { it.fingerprint == asked && it.trusted } else null, onForget = { asked = null; onForget(it) }, onDismiss = { asked = null })
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = maxWidth >= 680.dp
         val columns = if (maxWidth >= 960.dp) 3 else if (wide) 2 else 1
@@ -192,6 +234,7 @@ fun DevicesScreen(
                         onClick = { if (if (device.online) (device.acceptsSessions || device.kind.handheld) && !device.busy else canWake(device)) onConnect(device) },
                         canWake = canWake(device),
                         waking = waking == device.fingerprint,
+                        onMore = if (device.trusted) ({ asked = device.fingerprint }) else null,
                         onWatch = if (device.trusted && device.online && device.acceptsSessions && device.busy) ({ onWatch(device) }) else null,
                     )
                 }

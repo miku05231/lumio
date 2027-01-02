@@ -52,8 +52,21 @@ internal sealed partial class Checks
         }
         if (_main.Session is { } open)
         {
+            // The connection stands before the picture: on a busy computer the card may come in between, and that is right.
+            var since = Stopwatch.StartNew();
+            bool pictured = await Eventually(() => open.Pictured, 4000);
+            long came = since.ElapsedMilliseconds;
             await Task.Delay(300);
-            Ok(!Waits(open), "with the picture the waiting card has gone");
+            Ok(pictured && !Waits(open), $"with the picture the waiting card has gone (the picture came {came} ms after the connection)");
+            if (Waits(open))
+            {
+                var word = Tree(open).OfType<TextBlock>().First(t => t.Text.StartsWith("正在连接工作室") && InView(t));
+                for (DependencyObject? o = word; o != null && o != open; o = VisualTreeHelper.GetParent(o))
+                    if (o is FrameworkElement e) Line($"  {e.GetType().Name} {e.Visibility} hit={e.IsHitTestVisible} opacity={Moves.Visual(e).Opacity:0.00} children={VisualTreeHelper.GetChildrenCount(e)}");
+                long more = since.ElapsedMilliseconds;
+                bool left = await Eventually(() => !Waits(open), 5000);
+                Line($"  gone later: {left} after {since.ElapsedMilliseconds - more} ms, window shown {_main.OnScreen}");
+            }
             foreach (var key in new[] { "quality", "sound", "more", "quality" })
             {
                 long ms = await FirstFrame(() => open.Dock.Open(key));

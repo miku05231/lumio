@@ -137,6 +137,62 @@ class LoopbackTest {
         assertTrue(refused.hooks.clips.isEmpty())
     }
 
+    @Test fun aForgottenDeviceLosesPictureAndControlAtOnce() {
+        val source = FakeSource()
+        val host = node("手机", source).apply { start(); setHosting(true) }
+        val viewer = node("平板", null)
+        val w = watch(viewer, host)
+        pair(w, host)
+        until("streaming") { w.video.frames > 30 }
+        w.session.key(65, 0, true)
+        until("key") { source.events.lastOrNull() == "key 65 0 true" }
+        host.forget("0".repeat(64))
+        Thread.sleep(200)
+        assertEquals("somebody else was forgotten", SessionPhase.STREAMING, w.state.phase)
+
+        host.forget(viewer.identity.fingerprint)
+        until("released", 2) { source.events.last() == "release" }
+        until("ended", 2) { w.state.phase == SessionPhase.ENDED }
+        assertEquals("对方取消了配对", w.state.endReason)
+        until("host is idle") { host.host.value.phase == HostPhase.LISTENING }
+        assertFalse(host.devices.value.any { it.trusted })
+
+        source.onStopped = { host.setHosting(false) }
+        // It is a stranger again: the digits first, and then the owner is asked about the screen too.
+        val again = watch(viewer, host)
+        pair(again, host)
+        until("asked") { again.state.waiting != null }
+        assertEquals(0, again.video.frames)
+        host.setHosting(true)
+        until("streaming again") { again.video.frames > 30 }
+        again.session.close()
+    }
+
+    @Test fun aForgottenDeviceCannotGoOnSendingFiles() {
+        val host = node("手机", FakeSource()).apply { start(); setHosting(true) }
+        val viewer = node("平板", null)
+        val w = watch(viewer, host)
+        pair(w, host)
+        until("streaming") { w.video.frames > 10 }
+        w.session.close()
+        until("viewer ended") { w.state.phase == SessionPhase.ENDED }
+        val slow = object : OutgoingFile {
+            override val name = "long.bin"
+            override val size = 400_000_000L
+            override fun open() = object : java.io.InputStream() {
+                override fun read() = 7
+                override fun read(b: ByteArray, off: Int, len: Int): Int { Thread.sleep(2); return len }
+            }
+        }
+        val keys = viewer.sendFiles(viewer.devices.value.single(), listOf(slow))
+        until("on its way") { (host.transfers.value.singleOrNull()?.done ?: 0) > 1_000_000 }
+        host.forget(viewer.identity.fingerprint)
+        until("broken off", 3) { viewer.transfers.value.first { it.key == keys[0] }.error != null && host.transfers.value.single().error != null }
+        val got = host.transfers.value.single().done
+        Thread.sleep(300)
+        assertEquals(got, host.transfers.value.single().done)
+    }
+
     @Test fun aRequestWaitsUntilTheOwnerStartsCasting() {
         val host = node("手机", FakeSource()).apply { start() }
         val viewer = node("平板", null)

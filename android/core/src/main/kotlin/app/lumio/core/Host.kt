@@ -250,6 +250,16 @@ internal class HostHub(private val node: LumioNode, private val source: HostSour
         for (p in peers) p.end(reason)
     }
 
+    /** The owner took the trust back: picture and control end now, not when the other side has heard of it. */
+    fun revoke(fingerprint: String) {
+        // The screen that rests for this device rests for nobody now. Whoever comes next is asked about.
+        synchronized(lock) { if (lastViewer == fingerprint) lastViewer = "" }
+        for (p in peers) if (p.connection.peerFingerprintHex == fingerprint) {
+            p.end("对方取消了配对")
+            p.close()
+        }
+    }
+
     private fun receive(c: DatagramChannel) {
         val datagram = ByteArray(2048)
         val wrapped = ByteBuffer.wrap(datagram)
@@ -414,6 +424,7 @@ internal class HostPeer(
     }
 
     fun onDatagram(datagram: ByteArray, length: Int, from: SocketAddress) {
+        if (closed) return
         val size = opener.open(datagram, length, plain)
         if (size < 0) return
         // The address is only learned from what proves to come from this viewer, and followed when it moves.

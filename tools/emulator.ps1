@@ -107,7 +107,7 @@ function Test-Pad {
   Restart-App; Start-Host 120
   try {
     $null = Sh 'am start -n app.lumio.cast/.MainActivity'; Start-Sleep 5
-    $r = @((Tap '*Test-PC*' 12)); Start-Sleep 4; $r += Tap '流光标志'; Start-Sleep 1; $r += Tap '游戏手柄'; Start-Sleep 2
+    $r = @((Tap 'Test-PC' 12)); Start-Sleep 4; $r += Tap '流光标志'; Start-Sleep 1; $r += Tap '游戏手柄'; Start-Sleep 2
     if ($r -match 'NOT FOUND') { return "FAIL pad: $($r -match 'NOT FOUND')" }
     $a = @{}; Dump | Where-Object Text | ForEach-Object { $a[$_.Text] = $_ }
     # The cross has no text; in the layout for upright phones its centre is here.

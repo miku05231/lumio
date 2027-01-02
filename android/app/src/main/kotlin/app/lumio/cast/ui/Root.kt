@@ -299,6 +299,7 @@ fun LumioRoot(runtime: LumioRuntime) {
                                         canWake = runtime::canWake,
                                         waking = runtime.waking.whileShown(shown),
                                         onWatch = { runtime.connect(it, ViewerRole.WATCH) },
+                                        onForget = runtime::forget,
                                         modifier = Modifier.fillMaxSize(),
                                         // On a page that is not in front there is no screen that a session could grow out of.
                                         sharedModifier = { if (shown) shared(it.fingerprint) else Modifier },

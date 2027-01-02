@@ -50,6 +50,9 @@ class LumioNode(
     private val gate = PairingGate()
 
     private val _devices = MutableStateFlow<List<RemoteDevice>>(emptyList())
+    private val publishing = Any()
+    /** Connections that other devices have open here. */
+    private val served = java.util.concurrent.ConcurrentHashMap.newKeySet<ControlConnection>()
     private val _host = MutableStateFlow(HostStatus())
     private val _pairing = MutableStateFlow<PairingRequest?>(null)
     private val _transfers = MutableStateFlow<List<FileProgress>>(emptyList())
@@ -162,23 +165,26 @@ class LumioNode(
 
     internal fun macOf(fingerprint: String): String? = discovery.devices().firstOrNull { it.fingerprint == fingerprint }?.mac
 
+    /** One after the other: two threads at once, as at the end of a session, and the older list could come last and stay. */
     fun publishDevices() {
-        val online = discovery.devices().associateBy { it.fingerprint }
-        val out = ArrayList<RemoteDevice>()
-        for (k in trust.all()) {
-            val a = online[k.fingerprint]
-            if (a != null) trust.update(k.fingerprint) {
-                it.copy(name = a.name, kind = a.kind, os = a.os, address = a.address, port = a.port, mac = a.mac ?: it.mac, lastSeen = System.currentTimeMillis())
+        synchronized(publishing) {
+            val online = discovery.devices().associateBy { it.fingerprint }
+            val out = ArrayList<RemoteDevice>()
+            for (k in trust.all()) {
+                val a = online[k.fingerprint]
+                if (a != null) trust.update(k.fingerprint) {
+                    it.copy(name = a.name, kind = a.kind, os = a.os, address = a.address, port = a.port, mac = a.mac ?: it.mac, lastSeen = System.currentTimeMillis())
+                }
+                out += RemoteDevice(
+                    k.id, k.fingerprint, k.alias ?: a?.name ?: k.name, a?.kind ?: k.kind, a?.os ?: k.os, a?.address ?: k.address, a?.port ?: k.port,
+                    a != null, a?.host ?: false, true, a?.mac ?: k.mac, if (a != null) System.currentTimeMillis() else k.lastSeen, a?.busy ?: false,
+                )
             }
-            out += RemoteDevice(
-                k.id, k.fingerprint, k.alias ?: a?.name ?: k.name, a?.kind ?: k.kind, a?.os ?: k.os, a?.address ?: k.address, a?.port ?: k.port,
-                a != null, a?.host ?: false, true, a?.mac ?: k.mac, if (a != null) System.currentTimeMillis() else k.lastSeen, a?.busy ?: false,
+            for (a in online.values) if (!trust.isTrusted(a.fingerprint)) out += RemoteDevice(
+                a.id, a.fingerprint, a.name, a.kind, a.os, a.address, a.port, true, a.host, false, a.mac, System.currentTimeMillis(), a.busy,
             )
+            _devices.value = out.sortedWith(compareBy({ !it.online }, { !it.trusted }, { it.name.lowercase() }, { it.fingerprint }))
         }
-        for (a in online.values) if (!trust.isTrusted(a.fingerprint)) out += RemoteDevice(
-            a.id, a.fingerprint, a.name, a.kind, a.os, a.address, a.port, true, a.host, false, a.mac, System.currentTimeMillis(), a.busy,
-        )
-        _devices.value = out.sortedWith(compareBy({ !it.online }, { !it.trusted }, { it.name.lowercase() }, { it.fingerprint }))
     }
 
     // ------------------------------------------------------------ outgoing
@@ -191,6 +197,12 @@ class LumioNode(
     fun connect(target: String, request: StreamRequest, video: VideoSink, audio: AudioSink?, hooks: ViewerHooks): ViewerSession? {
         val (address, port) = parseTarget(target) ?: return null
         return ViewerSession(this, ViewerSession.Target(address, port, null, address, DeviceKind.PC), request, video, audio, hooks).also { it.start() }
+    }
+
+    /** We were the one that used [fingerprint]: it can be opened again at once. */
+    internal fun onViewerLeaves(fingerprint: String) {
+        discovery.free(fingerprint)
+        publishDevices()
     }
 
     internal fun onViewerEnded(session: ViewerSession) {
@@ -251,8 +263,11 @@ class LumioNode(
         return true
     }
 
+    /** Takes the trust back, and with it all that the device has open here: the picture, the control, files on their way. */
     fun forget(fingerprint: String) {
         trust.remove(fingerprint)
+        hub?.revoke(fingerprint)
+        for (c in served) if (c.peerFingerprintHex == fingerprint) { c.trusted = false; c.finish() }
         publishDevices()
     }
 
@@ -307,6 +322,8 @@ class LumioNode(
         val inbox = LinkedBlockingQueue<JsonObject>()
         var files: FileReceiver? = null
         val images = ConcurrentImage()
+        // Known here before the trust is asked: whoever is forgotten in this moment is found in one place or the other.
+        served += connection
         connection.trusted = trust.isTrusted(fp)
         connection.start(object : ControlConnection.Listener {
             override fun onMessage(message: JsonObject) {
@@ -329,7 +346,7 @@ class LumioNode(
             val wantsFiles = hello.str("purpose") == "file"
             if (connection.trusted) {
                 trust.update(fp) { it.copy(name = Discovery.cleanName(hello.str("name"), it.name), kind = kind, os = hello.str("os") ?: it.os, address = address, lastSeen = System.currentTimeMillis()) }
-                if (wantsFiles) files = FileReceiver(connection, store, { config.allowFiles }, name, ::onProgress)
+                if (wantsFiles) files = FileReceiver(connection, store, { config.allowFiles && connection.trusted }, name, ::onProgress)
             }
             connection.send(welcome(connection.trusted))
             while (true) {
@@ -339,7 +356,7 @@ class LumioNode(
                     "pair" -> {
                         if (!pairAsHost(connection, inbox, m, hello, name, kind, address)) return
                         connection.send(welcome(true))
-                        if (wantsFiles) files = FileReceiver(connection, store, { config.allowFiles }, name, ::onProgress)
+                        if (wantsFiles) files = FileReceiver(connection, store, { config.allowFiles && connection.trusted }, name, ::onProgress)
                     }
                     "start" -> if (connection.trusted) {
                         serveSession(connection, inbox, name, m, images)
@@ -348,6 +365,7 @@ class LumioNode(
                 }
             }
         } finally {
+            served -= connection
             connection.finish()
         }
     }

@@ -265,6 +265,13 @@ class LumioRuntime(private val app: Context, val settings: SettingsStore) {
         }
     }
 
+    /** Takes a device out of the list: the trust, its last picture, and the call that may still be waking it. */
+    fun forget(device: RemoteDevice) {
+        if (waking.value == device.fingerprint) { wakeJob?.cancel(); waking.value = null }
+        ScreenStore.forget(device.fingerprint)
+        scope.launch(Dispatchers.IO) { node.forget(device.fingerprint) }
+    }
+
     /** Opens one viewer session. If a previous session has ended it is released first. */
     fun connect(device: RemoteDevice, role: ViewerRole = ViewerRole.CONTROL) {
         if (viewer != null) return

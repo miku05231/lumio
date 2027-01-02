@@ -121,6 +121,8 @@ class ViewerSession internal constructor(
             Log.e(TAG, "session failed", e)
             reason = "出现内部错误：${e.message}"
         } finally {
+            // Before the decoder is stopped, which takes longer than a finger needs for the next tap on the same device.
+            if (everStreamed && request.role != ViewerRole.WATCH) target.fingerprint?.let(node::onViewerLeaves)
             release()
             video.stop()
             _state.update { it.copy(phase = SessionPhase.ENDED, endReason = if (closing) null else reason, pairingCode = null) }
